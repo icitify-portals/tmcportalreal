@@ -2474,8 +2474,8 @@ export const contestPayments = mysqlTable("contest_payments", {
 });
 
 // ─── Contest Quiz (isolated) ─────────────────────────────────────────────────
-export const contestQuizModeEnum = mysqlEnum('quiz_mode', ['LIVE_SYNC_RACE','ASYNC_STANDARD']);
-export const contestQuizAttemptStatusEnum = mysqlEnum('quiz_attempt_status', ['IN_PROGRESS','COMPLETED','DISQUALIFIED']);
+export const contestQuizModeEnum = mysqlEnum('mode', ['LIVE_SYNC_RACE','ASYNC_STANDARD']);
+export const contestQuizAttemptStatusEnum = mysqlEnum('status', ['IN_PROGRESS','COMPLETED','DISQUALIFIED']);
 
 export const contestQuizzes = mysqlTable("contest_quizzes", {
     id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
