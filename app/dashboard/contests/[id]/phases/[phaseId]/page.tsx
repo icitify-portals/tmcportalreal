@@ -1,10 +1,11 @@
 export const dynamic = "force-dynamic";
-import { getContestById, getContestPhases, getLiveQueue, getContestResults } from "@/lib/actions/contests";
+import { getContestById, getContestPhases, getLiveQueue, getContestResults, getContestRepresentatives } from "@/lib/actions/contests";
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { DashboardLayout } from "@/components/layout/dashboard-layout";
 import { LiveBoard } from "@/components/contests-live/live-board";
 import { ResultsPanel } from "@/components/contests-live/results-panel";
+import { RepresentativesPanel } from "@/components/contests-live/representatives-panel";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { generateTimetable } from "@/lib/actions/contests";
@@ -28,6 +29,7 @@ export default async function ContestPhaseManagePage({ params }: { params: Promi
   if (!phase) return notFound();
   const calls = await getLiveQueue(phaseId);
   const results = await getContestResults(phaseId);
+  const reps = await getContestRepresentatives(id, phaseId);
   const quizData = await getQuizByPhase(phaseId);
   const quiz = quizData?.quiz;
 
@@ -50,6 +52,12 @@ export default async function ContestPhaseManagePage({ params }: { params: Promi
         </div>
 
         <div className="grid grid-cols-1 gap-6">
+          <RepresentativesPanel
+            contestId={id}
+            phaseId={phaseId}
+            contestStatus={contest.status || "DRAFT"}
+            initialReps={reps as any}
+          />
           <LiveBoard phaseId={phaseId} category={contest.category} />
           <div className="border rounded-xl p-4 bg-white">
             <ResultsPanel phaseId={phaseId} initialResults={results} />

@@ -154,6 +154,29 @@ export async function openContest(contestId: string) {
     } as any);
   }
   revalidatePath("/dashboard/contests");
+  revalidatePath(`/dashboard/contests/${contestId}`);
+  revalidatePath("/contests-live");
+  revalidatePath(`/contests-live/${contestId}`);
+  return { success: true };
+}
+
+export async function updateContestStatus(
+  contestId: string,
+  status: "DRAFT" | "OPEN" | "ONGOING" | "CLOSED" | "COMPLETED"
+) {
+  const session = await getServerSession();
+  if (!session?.user?.id) return { success: false, error: "Unauthorized" };
+  if (status === "OPEN") {
+    return openContest(contestId);
+  }
+  await db
+    .update(contestEvents)
+    .set({ status: status as any, updatedAt: new Date() } as any)
+    .where(eq(contestEvents.id, contestId));
+  revalidatePath("/dashboard/contests");
+  revalidatePath(`/dashboard/contests/${contestId}`);
+  revalidatePath("/contests-live");
+  revalidatePath(`/contests-live/${contestId}`);
   return { success: true };
 }
 
@@ -163,7 +186,21 @@ export async function getContests() {
     .from(contestEvents)
     .leftJoin(organizations, eq(contestEvents.organizationId, organizations.id))
     .orderBy(desc(contestEvents.year), desc(contestEvents.createdAt));
-  return rows.map((r) => ({ ...r.contest, organizationName: r.org?.name || "National" }));
+
+  const counts = await db
+    .select({
+      contestId: contestRepresentatives.contestId,
+      count: sql<number>`COUNT(*)`,
+    })
+    .from(contestRepresentatives)
+    .groupBy(contestRepresentatives.contestId);
+  const countMap = new Map(counts.map((c) => [c.contestId, Number(c.count)]));
+
+  return rows.map((r) => ({
+    ...r.contest,
+    organizationName: r.org?.name || "National",
+    representativeCount: countMap.get(r.contest.id) || 0,
+  }));
 }
 
 export async function getContestById(id: string) {
@@ -178,7 +215,46 @@ export async function getContestById(id: string) {
 }
 
 export async function getActiveContests() {
-  return db.select().from(contestEvents).where(eq(contestEvents.status, "OPEN" as any)).orderBy(desc(contestEvents.year));
+  return db
+    .select()
+    .from(contestEvents)
+    .where(inArray(contestEvents.status, ["OPEN", "ONGOING"] as any))
+    .orderBy(desc(contestEvents.year), desc(contestEvents.createdAt));
+}
+
+export async function getContestRepresentatives(contestId: string, phaseId?: string) {
+  const whereClause = phaseId
+    ? and(eq(contestRepresentatives.contestId, contestId), eq(contestRepresentatives.phaseId, phaseId))
+    : eq(contestRepresentatives.contestId, contestId);
+
+  const rows = await db
+    .select({
+      rep: contestRepresentatives,
+      orgName: organizations.name,
+      phaseTitle: contestPhases.title,
+      phaseNo: contestPhases.phaseNo,
+    })
+    .from(contestRepresentatives)
+    .leftJoin(organizations, eq(contestRepresentatives.organizationId, organizations.id))
+    .leftJoin(contestPhases, eq(contestRepresentatives.phaseId, contestPhases.id))
+    .where(whereClause)
+    .orderBy(desc(contestRepresentatives.createdAt));
+
+  return rows.map((r) => ({
+    ...r.rep,
+    organizationName: r.orgName || "—",
+    phaseTitle: r.phaseTitle || "Phase 1",
+    phaseNo: r.phaseNo ?? 1,
+  }));
+}
+
+export async function removeContestRepresentative(representativeId: string, contestId: string) {
+  const session = await getServerSession();
+  if (!session?.user?.id) return { success: false, error: "Unauthorized" };
+  await db.delete(contestRepresentatives).where(eq(contestRepresentatives.id, representativeId));
+  revalidatePath(`/dashboard/contests/${contestId}`);
+  revalidatePath(`/dashboard/contests`);
+  return { success: true };
 }
 
 export async function submitRepresentatives(
@@ -193,6 +269,36 @@ export async function submitRepresentatives(
   if (!contest) return { success: false, error: "Contest not found" };
   if (contest.status !== "OPEN" && contest.status !== "ONGOING") return { success: false, error: "Contest not open" };
 
+  // Ensure valid phaseId belonging to this contest
+  let resolvedPhaseId = phaseId;
+  const phases = await db.select().from(contestPhases).where(eq(contestPhases.contestId, contestId)).orderBy(asc(contestPhases.phaseNo));
+  if (!phases.some((p) => p.id === resolvedPhaseId)) {
+    if (phases.length > 0) {
+      resolvedPhaseId = phases[0].id;
+    } else {
+      const newPhaseId = uuidv4();
+      await db.insert(contestPhases).values({
+        id: newPhaseId,
+        contestId,
+        phaseNo: 1,
+        title: "Preliminary",
+        type: "PRELIM" as any,
+        level: contest.level as any,
+        organizationId: contest.organizationId,
+        status: "SCHEDULED" as any,
+      });
+      resolvedPhaseId = newPhaseId;
+    }
+  }
+
+  // Ensure valid organizationId
+  const resolvedOrgId =
+    organizationId ||
+    (session.user as any).officialOrganizationId ||
+    (session.user as any).organizationId ||
+    contest.organizationId ||
+    "";
+
   const effective = getEffectiveAmount({
     amount: contest.amount as any,
     earlyBirdAmount: (contest as any).earlyBirdAmount,
@@ -201,13 +307,15 @@ export async function submitRepresentatives(
 
   const created: string[] = [];
   for (const p of participants) {
+    const trimmed = p.name?.trim();
+    if (!trimmed) continue;
     const id = uuidv4();
     await db.insert(contestRepresentatives).values({
       id,
       contestId,
-      phaseId,
-      organizationId,
-      participantName: p.name,
+      phaseId: resolvedPhaseId,
+      organizationId: resolvedOrgId,
+      participantName: trimmed,
       participantUserId: p.userId || null,
       category: p.category || null,
       status: "REGISTERED" as any,
@@ -217,7 +325,9 @@ export async function submitRepresentatives(
     created.push(id);
   }
   revalidatePath(`/dashboard/contests/${contestId}`);
-  return { success: true, ids: created, amount: effective };
+  revalidatePath(`/dashboard/contests/${contestId}/phases/${resolvedPhaseId}`);
+  revalidatePath(`/contests-live/${contestId}`);
+  return { success: true, ids: created, amount: contest.paymentRequired ? effective : 0 };
 }
 
 export async function initializeContestPayment(representativeId: string, amount?: number) {
@@ -230,9 +340,10 @@ export async function initializeContestPayment(representativeId: string, amount?
   if (toPay <= 0) return { success: false, error: "No payment required" };
 
   // Fetch org paystack subaccount
+  const session = await getServerSession();
   const [org] = await db.select().from(organizations).where(eq(organizations.id, rep.organizationId)).limit(1);
   const res = await initializePayment({
-    email: "contest@tmc.local",
+    email: session?.user?.email || "contest@tmcng.net",
     amount: toPay,
     callbackUrl: `${process.env.NEXT_PUBLIC_APP_URL}/contests-live/${rep.contestId}/verify?rep=${representativeId}`,
     subaccount: (org as any)?.paystackSubaccountCode || undefined,
@@ -286,6 +397,11 @@ export async function generateTimetable(phaseId: string) {
   const reps = await db.select().from(contestRepresentatives).where(eq(contestRepresentatives.phaseId, phaseId));
   if (reps.length === 0) return { success: false, error: "No representatives" };
   await db.delete(contestTimetable).where(eq(contestTimetable.phaseId, phaseId));
+  // Avoid duplicating already-queued calls for this phase
+  const existingCalls = await db.select().from(contestCalls).where(eq(contestCalls.phaseId, phaseId));
+  const alreadyInQueue = new Set(existingCalls.map((c) => c.participantId));
+  let nextOrder = existingCalls.reduce((max, c) => Math.max(max, c.queueOrder), 0) + 1;
+
   const [phase] = await db.select().from(contestPhases).where(eq(contestPhases.id, phaseId)).limit(1);
   const base = phase?.startAt ? new Date(phase.startAt) : new Date();
   for (let i = 0; i < reps.length; i++) {
@@ -297,13 +413,15 @@ export async function generateTimetable(phaseId: string) {
       scheduledAt: new Date(base.getTime() + i * 5 * 60000),
       durationMin: 5,
     } as any);
-    await db.insert(contestCalls).values({
-      id: uuidv4(),
-      phaseId,
-      participantId: reps[i].id,
-      queueOrder: i + 1,
-      status: "QUEUED" as any,
-    } as any);
+    if (!alreadyInQueue.has(reps[i].id)) {
+      await db.insert(contestCalls).values({
+        id: uuidv4(),
+        phaseId,
+        participantId: reps[i].id,
+        queueOrder: nextOrder++,
+        status: "QUEUED" as any,
+      } as any);
+    }
   }
   return { success: true };
 }
@@ -348,7 +466,9 @@ export async function completeCall(callId: string) {
 
 export async function computePhaseResults(phaseId: string, promoteCount: number = 3) {
   const calls = await db.select().from(contestCalls).where(eq(contestCalls.phaseId, phaseId));
+  if (calls.length === 0) return { success: false, error: "No calls in queue yet", results: [] };
   const scores = await db.select().from(contestScores).where(inArray(contestScores.callId, calls.map((c) => c.id)));
+  if (scores.length === 0) return { success: false, error: "No scores submitted yet", results: [] };
   const byParticipant = new Map<string, number[]>();
   for (const s of scores) {
     const call = calls.find((c) => c.id === s.callId);
@@ -362,6 +482,7 @@ export async function computePhaseResults(phaseId: string, promoteCount: number 
     const avg = arr.length ? total / arr.length : 0;
     results.push({ participantId: pid, avg, total });
   }
+  if (results.length === 0) return { success: false, error: "No scores submitted yet", results: [] };
   results.sort((a, b) => b.avg - a.avg);
 
   // participantId is contestRepresentatives.id — look up names for the result rows
@@ -446,7 +567,23 @@ export async function submitWritten(phaseId: string, participantId: string, answ
 }
 
 export async function getLiveQueue(phaseId: string) {
-  return db.select().from(contestCalls).where(eq(contestCalls.phaseId, phaseId)).orderBy(asc(contestCalls.queueOrder));
+  const rows = await db
+    .select({
+      call: contestCalls,
+      participantName: contestRepresentatives.participantName,
+      organizationName: organizations.name,
+    })
+    .from(contestCalls)
+    .leftJoin(contestRepresentatives, eq(contestCalls.participantId, contestRepresentatives.id))
+    .leftJoin(organizations, eq(contestRepresentatives.organizationId, organizations.id))
+    .where(eq(contestCalls.phaseId, phaseId))
+    .orderBy(asc(contestCalls.queueOrder));
+
+  return rows.map((r) => ({
+    ...r.call,
+    participantName: r.participantName || "Participant",
+    organizationName: r.organizationName || "—",
+  }));
 }
 
 export async function getContestResults(phaseId: string) {
