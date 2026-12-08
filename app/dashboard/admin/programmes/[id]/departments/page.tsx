@@ -27,7 +27,10 @@ import {
     ExternalLink,
     Lock,
     Clock,
-    Paperclip
+    Paperclip,
+    Trash2,
+    SlidersHorizontal,
+    Sparkles
 } from "lucide-react"
 import Link from "next/link"
 import { toast } from "sonner"
@@ -35,8 +38,17 @@ import {
     getProgrammeDepartmentKPIOverview, 
     saveDepartmentReview, 
     getDepartmentActivityLogs, 
-    createDepartmentActivityLog 
+    createDepartmentActivityLog,
+    createProgrammeDepartment,
+    updateProgrammeDepartment,
+    deleteProgrammeDepartment,
 } from "@/lib/actions/programme-camp-ops"
+import {
+    DEFAULT_DEPARTMENT_KPIS,
+    DEPARTMENT_KPI_PRESETS,
+    normalizeKpiCriteria,
+    type DepartmentKpiCriterion,
+} from "@/lib/department-kpis"
 
 export default function AdminDepartmentKPIAndNotesPage() {
     const params = useParams()
@@ -70,6 +82,144 @@ export default function AdminDepartmentKPIAndNotesPage() {
     const [challenges, setChallenges] = useState("")
     const [attachmentsUrl, setAttachmentsUrl] = useState("")
     const [isSavingLog, setIsSavingLog] = useState(false)
+
+    // Create / Edit Department & Custom KPI Modal
+    const [showDeptModal, setShowDeptModal] = useState(false)
+    const [editingDeptId, setEditingDeptId] = useState<string | null>(null)
+    const [deptName, setDeptName] = useState("")
+    const [deptCode, setDeptCode] = useState("")
+    const [deptDesc, setDeptDesc] = useState("")
+    const [deptLeadName, setDeptLeadName] = useState("")
+    const [deptLeadPhone, setDeptLeadPhone] = useState("")
+    const [deptLeadEmail, setDeptLeadEmail] = useState("")
+    const [deptKpis, setDeptKpis] = useState<DepartmentKpiCriterion[]>(DEFAULT_DEPARTMENT_KPIS)
+    const [isSavingDept, setIsSavingDept] = useState(false)
+
+    const openCreateDeptModal = () => {
+        setEditingDeptId(null)
+        setDeptName("")
+        setDeptCode("")
+        setDeptDesc("")
+        setDeptLeadName("")
+        setDeptLeadPhone("")
+        setDeptLeadEmail("")
+        setDeptKpis(DEFAULT_DEPARTMENT_KPIS.map(k => ({ ...k })))
+        setShowDeptModal(true)
+    }
+
+    const openEditDeptModal = (item: any) => {
+        const d = item.department
+        setEditingDeptId(d.id)
+        setDeptName(d.name || "")
+        setDeptCode(d.code || "")
+        setDeptDesc(d.description || "")
+        setDeptLeadName(d.leadOfficerName || "")
+        setDeptLeadPhone(d.leadOfficerPhone || "")
+        setDeptLeadEmail(d.leadOfficerEmail || "")
+        setDeptKpis(normalizeKpiCriteria(d.kpiCriteria).map(k => ({ ...k })))
+        setShowDeptModal(true)
+    }
+
+    const addKpiRow = () => {
+        setDeptKpis(prev => [
+            ...prev,
+            { key: `kpi_${Date.now()}`, label: "", description: "" }
+        ])
+    }
+
+    const updateKpiRow = (index: number, field: "label" | "description", value: string) => {
+        setDeptKpis(prev => prev.map((row, idx) => {
+            if (idx !== index) return row
+            const next = { ...row, [field]: value }
+            if (field === "label" && (!row.key || row.key.startsWith("kpi_"))) {
+                next.key = value.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 28) || `kpi_${idx + 1}`
+            }
+            return next
+        }))
+    }
+
+    const removeKpiRow = (index: number) => {
+        if (deptKpis.length <= 1) {
+            toast.error("A department must have at least one KPI criterion")
+            return
+        }
+        setDeptKpis(prev => prev.filter((_, idx) => idx !== index))
+    }
+
+    const applyKpiPreset = (presetKey: string) => {
+        const preset = presetKey === "DEFAULT" ? DEFAULT_DEPARTMENT_KPIS : DEPARTMENT_KPI_PRESETS[presetKey]
+        if (preset) {
+            setDeptKpis(preset.map(k => ({ ...k })))
+            toast.success(`Loaded ${presetKey.replace("_", " ")} KPI template`)
+        }
+    }
+
+    const handleSaveDepartment = async (e: React.FormEvent) => {
+        e.preventDefault()
+        if (!deptName.trim()) {
+            toast.error("Department name is required")
+            return
+        }
+        const cleanedKpis = deptKpis
+            .filter(k => k.label.trim().length > 0)
+            .map((k, idx) => ({
+                key: k.key?.trim() || `kpi_${idx + 1}`,
+                label: k.label.trim(),
+                description: k.description?.trim() || "",
+            }))
+
+        if (cleanedKpis.length === 0) {
+            toast.error("Please add at least one KPI criterion with a label")
+            return
+        }
+
+        const finalCode = (deptCode.trim() || deptName.trim().slice(0, 14))
+            .toUpperCase()
+            .replace(/[^A-Z0-9]+/g, "_")
+
+        setIsSavingDept(true)
+        const res = editingDeptId
+            ? await updateProgrammeDepartment(editingDeptId, id, {
+                name: deptName,
+                code: finalCode,
+                description: deptDesc,
+                leadOfficerName: deptLeadName,
+                leadOfficerPhone: deptLeadPhone,
+                leadOfficerEmail: deptLeadEmail,
+                kpiCriteria: cleanedKpis,
+            })
+            : await createProgrammeDepartment({
+                programmeId: id,
+                name: deptName,
+                code: finalCode,
+                description: deptDesc,
+                leadOfficerName: deptLeadName,
+                leadOfficerPhone: deptLeadPhone,
+                leadOfficerEmail: deptLeadEmail,
+                kpiCriteria: cleanedKpis,
+            })
+
+        if (res.success) {
+            toast.success(editingDeptId ? "Department & KPIs updated!" : "Department created with custom KPIs!")
+            setShowDeptModal(false)
+            loadData()
+        } else {
+            toast.error(res.error || "Failed to save department")
+        }
+        setIsSavingDept(false)
+    }
+
+    const handleDeleteDepartment = async (deptId: string, name: string) => {
+        if (!confirm(`Delete department "${name}" and its KPI assessments? This cannot be undone.`)) return
+        const res = await deleteProgrammeDepartment(deptId, id)
+        if (res.success) {
+            toast.success(`${name} deleted`)
+            setShowDeptModal(false)
+            loadData()
+        } else {
+            toast.error(res.error || "Failed to delete department")
+        }
+    }
 
     const loadData = async () => {
         setLoading(true)
@@ -193,12 +343,18 @@ export default function AdminDepartmentKPIAndNotesPage() {
                         </div>
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                         <Link href={`/programmes/${id}/departments/assess`} target="_blank">
                             <Button variant="outline" className="rounded-xl text-xs font-semibold gap-1.5">
                                 <ExternalLink className="w-3.5 h-3.5" /> Delegate Rating Page
                             </Button>
                         </Link>
+                        <Button
+                            onClick={openCreateDeptModal}
+                            className="bg-indigo-700 hover:bg-indigo-800 text-white font-bold rounded-xl gap-1.5 text-xs shadow-sm"
+                        >
+                            <Plus className="w-4 h-4" /> New Department & KPIs
+                        </Button>
                         <Button 
                             onClick={() => {
                                 if (overview.length > 0) setSelectedDeptId(overview[0].department.id)
@@ -206,7 +362,7 @@ export default function AdminDepartmentKPIAndNotesPage() {
                             }}
                             className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-xl gap-1.5 text-xs shadow-sm"
                         >
-                            <Plus className="w-4 h-4" /> Add Activity Log / Minutes
+                            <Plus className="w-4 h-4" /> Add Activity Log
                         </Button>
                     </div>
                 </div>
@@ -306,6 +462,31 @@ export default function AdminDepartmentKPIAndNotesPage() {
                                                     </div>
                                                 </div>
 
+                                                {/* Custom KPI Criteria Breakdown */}
+                                                {item.kpiAverages && item.kpiAverages.length > 0 && (
+                                                    <div className="space-y-1.5 pt-1">
+                                                        <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-gray-400">
+                                                            <span>Configured KPIs ({item.kpiAverages.length})</span>
+                                                            <span>Avg / 5</span>
+                                                        </div>
+                                                        <div className="space-y-1">
+                                                            {item.kpiAverages.slice(0, 5).map((kpi: any) => (
+                                                                <div key={kpi.key} className="flex items-center justify-between gap-2 text-[11px] bg-gray-50/90 px-2.5 py-1 rounded-lg border border-gray-100">
+                                                                    <span className="truncate font-medium text-gray-700">{kpi.label}</span>
+                                                                    <span className="font-black text-emerald-700 shrink-0">
+                                                                        {kpi.avg > 0 ? kpi.avg : "—"}
+                                                                    </span>
+                                                                </div>
+                                                            ))}
+                                                            {item.kpiAverages.length > 5 && (
+                                                                <p className="text-[10px] text-gray-400 text-right">
+                                                                    +{item.kpiAverages.length - 5} more KPI(s)
+                                                                </p>
+                                                            )}
+                                                        </div>
+                                                    </div>
+                                                )}
+
                                                 {/* Review summary preview */}
                                                 {review?.actionableRecommendations && (
                                                     <p className="text-[11px] text-gray-600 italic bg-gray-50 p-2 rounded-xl line-clamp-2">
@@ -314,19 +495,31 @@ export default function AdminDepartmentKPIAndNotesPage() {
                                                 )}
                                             </CardContent>
 
-                                            <div className="p-3 bg-gray-50/80 border-t flex items-center justify-between text-xs">
+                                            <div className="p-3 bg-gray-50/80 border-t flex flex-wrap items-center justify-between gap-2 text-xs">
                                                 <span className="text-[11px] text-gray-500 flex items-center gap-1 font-medium">
-                                                    <FileText className="w-3.5 h-3.5 text-gray-400" /> {activityLogCount} Activity Log{activityLogCount === 1 ? '' : 's'}
+                                                    <FileText className="w-3.5 h-3.5 text-gray-400" /> {activityLogCount} Log{activityLogCount === 1 ? '' : 's'}
                                                 </span>
 
-                                                <Button 
-                                                    size="sm"
-                                                    onClick={() => openReviewModal(item)}
-                                                    className="h-8 px-3 text-xs rounded-xl font-bold bg-indigo-700 hover:bg-indigo-800 text-white"
-                                                >
-                                                    <Edit className="w-3.5 h-3.5 mr-1" /> 
-                                                    {hasFinalReview ? "Update KPI Review" : "Finalize KPI"}
-                                                </Button>
+                                                <div className="flex items-center gap-1.5">
+                                                    <Button
+                                                        size="sm"
+                                                        variant="outline"
+                                                        onClick={() => openEditDeptModal(item)}
+                                                        className="h-8 px-2.5 text-xs rounded-xl font-bold border-gray-300 text-gray-700 hover:bg-gray-100"
+                                                        title="Edit department details and custom KPIs"
+                                                    >
+                                                        <SlidersHorizontal className="w-3.5 h-3.5 mr-1" />
+                                                        Edit KPIs
+                                                    </Button>
+                                                    <Button 
+                                                        size="sm"
+                                                        onClick={() => openReviewModal(item)}
+                                                        className="h-8 px-3 text-xs rounded-xl font-bold bg-indigo-700 hover:bg-indigo-800 text-white"
+                                                    >
+                                                        <Edit className="w-3.5 h-3.5 mr-1" /> 
+                                                        {hasFinalReview ? "Update Review" : "Finalize KPI"}
+                                                    </Button>
+                                                </div>
                                             </div>
                                         </Card>
                                     )
@@ -418,6 +611,211 @@ export default function AdminDepartmentKPIAndNotesPage() {
                     </div>
                 )}
             </div>
+
+            {/* Create / Edit Department & Custom KPI Modal */}
+            {showDeptModal && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
+                    <div className="bg-white rounded-3xl max-w-2xl w-full p-6 space-y-5 shadow-2xl border border-gray-100 my-8 max-h-[92vh] overflow-y-auto">
+                        <div className="flex items-center justify-between border-b pb-3">
+                            <div className="flex items-center gap-2">
+                                <div className="p-2 bg-indigo-100 text-indigo-700 rounded-xl">
+                                    <Building2 className="w-5 h-5" />
+                                </div>
+                                <div>
+                                    <h3 className="font-bold text-gray-900 text-base">
+                                        {editingDeptId ? "Edit Department & Custom KPIs" : "Create Programme Department"}
+                                    </h3>
+                                    <p className="text-xs text-gray-500">
+                                        Define the department and set the exact KPI criteria relevant to its role.
+                                    </p>
+                                </div>
+                            </div>
+                            <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => setShowDeptModal(false)}
+                                className="rounded-full h-8 w-8 p-0"
+                            >
+                                ✕
+                            </Button>
+                        </div>
+
+                        <form onSubmit={handleSaveDepartment} className="space-y-4">
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                <div className="sm:col-span-2 space-y-1">
+                                    <Label className="text-xs font-bold">Department Name *</Label>
+                                    <Input
+                                        value={deptName}
+                                        onChange={(e) => {
+                                            setDeptName(e.target.value)
+                                            if (!editingDeptId) {
+                                                setDeptCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]+/g, "_").slice(0, 18))
+                                            }
+                                        }}
+                                        placeholder="e.g. Welfare & Feeding Committee"
+                                        className="h-9 text-xs rounded-xl"
+                                        required
+                                    />
+                                </div>
+                                <div className="space-y-1">
+                                    <Label className="text-xs font-bold">Short Code *</Label>
+                                    <Input
+                                        value={deptCode}
+                                        onChange={(e) => setDeptCode(e.target.value.toUpperCase())}
+                                        placeholder="e.g. WELFARE"
+                                        className="h-9 text-xs rounded-xl font-mono"
+                                        required
+                                    />
+                                </div>
+                            </div>
+
+                            <div className="space-y-1">
+                                <Label className="text-xs font-bold">Scope & Responsibilities</Label>
+                                <Textarea
+                                    value={deptDesc}
+                                    onChange={(e) => setDeptDesc(e.target.value)}
+                                    placeholder="Briefly describe what this department handles during the programme..."
+                                    rows={2}
+                                    className="text-xs rounded-xl"
+                                />
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                <div className="space-y-1">
+                                    <Label className="text-xs font-bold">Lead Officer Name</Label>
+                                    <Input
+                                        value={deptLeadName}
+                                        onChange={(e) => setDeptLeadName(e.target.value)}
+                                        placeholder="Head of Department"
+                                        className="h-9 text-xs rounded-xl"
+                                    />
+                                </div>
+                                <div className="space-y-1">
+                                    <Label className="text-xs font-bold">Lead Phone</Label>
+                                    <Input
+                                        value={deptLeadPhone}
+                                        onChange={(e) => setDeptLeadPhone(e.target.value)}
+                                        placeholder="080..."
+                                        className="h-9 text-xs rounded-xl"
+                                    />
+                                </div>
+                                <div className="space-y-1">
+                                    <Label className="text-xs font-bold">Lead Email</Label>
+                                    <Input
+                                        type="email"
+                                        value={deptLeadEmail}
+                                        onChange={(e) => setDeptLeadEmail(e.target.value)}
+                                        placeholder="lead@tmcng.net"
+                                        className="h-9 text-xs rounded-xl"
+                                    />
+                                </div>
+                            </div>
+
+                            {/* Custom KPI Builder Section */}
+                            <div className="space-y-3 rounded-2xl border border-indigo-200 bg-indigo-50/40 p-4">
+                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                    <div>
+                                        <h4 className="text-xs font-black text-indigo-950 uppercase tracking-wider flex items-center gap-1.5">
+                                            <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
+                                            Department-Specific KPIs ({deptKpis.length})
+                                        </h4>
+                                        <p className="text-[11px] text-indigo-800/80">
+                                            Delegates will rate this department on these exact criteria (1 to 5 stars).
+                                        </p>
+                                    </div>
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        onClick={addKpiRow}
+                                        className="h-8 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold gap-1 shrink-0"
+                                    >
+                                        <Plus className="w-3.5 h-3.5" /> Add KPI
+                                    </Button>
+                                </div>
+
+                                {/* Quick Preset Pills */}
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="text-[10px] font-bold text-gray-500 mr-1">Quick Templates:</span>
+                                    {["DEFAULT", ...Object.keys(DEPARTMENT_KPI_PRESETS)].map((presetKey) => (
+                                        <button
+                                            key={presetKey}
+                                            type="button"
+                                            onClick={() => applyKpiPreset(presetKey)}
+                                            className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-white border border-indigo-200 text-indigo-700 hover:bg-indigo-100 transition-colors"
+                                        >
+                                            {presetKey === "DEFAULT" ? "Standard 4" : presetKey.replace("_", " ")}
+                                        </button>
+                                    ))}
+                                </div>
+
+                                {/* Editable KPI Rows */}
+                                <div className="space-y-2.5">
+                                    {deptKpis.map((kpi, idx) => (
+                                        <div key={`${kpi.key}-${idx}`} className="bg-white rounded-xl border border-gray-200 p-3 flex items-start gap-2.5 shadow-2xs">
+                                            <span className="w-6 h-6 rounded-lg bg-indigo-100 text-indigo-800 font-black text-xs flex items-center justify-center shrink-0 mt-1">
+                                                {idx + 1}
+                                            </span>
+                                            <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                                <Input
+                                                    value={kpi.label}
+                                                    onChange={(e) => updateKpiRow(idx, "label", e.target.value)}
+                                                    placeholder="KPI Name (e.g. Meal Serving Timeliness)"
+                                                    className="h-8 text-xs rounded-lg font-semibold"
+                                                    required
+                                                />
+                                                <Input
+                                                    value={kpi.description || ""}
+                                                    onChange={(e) => updateKpiRow(idx, "description", e.target.value)}
+                                                    placeholder="Short description / what delegates should look for"
+                                                    className="h-8 text-xs rounded-lg"
+                                                />
+                                            </div>
+                                            <Button
+                                                type="button"
+                                                variant="ghost"
+                                                size="icon"
+                                                onClick={() => removeKpiRow(idx)}
+                                                className="h-8 w-8 text-red-500 hover:text-red-700 hover:bg-red-50 rounded-lg shrink-0"
+                                                title="Remove KPI"
+                                            >
+                                                <Trash2 className="w-4 h-4" />
+                                            </Button>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+
+                            <div className="flex items-center justify-between gap-2 pt-3 border-t">
+                                {editingDeptId ? (
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        onClick={() => handleDeleteDepartment(editingDeptId, deptName)}
+                                        className="rounded-xl text-xs font-bold text-red-600 border-red-200 hover:bg-red-50"
+                                    >
+                                        <Trash2 className="w-3.5 h-3.5 mr-1" /> Delete Dept
+                                    </Button>
+                                ) : (
+                                    <div />
+                                )}
+                                <div className="flex items-center gap-2">
+                                    <Button type="button" variant="outline" onClick={() => setShowDeptModal(false)} className="rounded-xl text-xs font-semibold">
+                                        Cancel
+                                    </Button>
+                                    <Button
+                                        type="submit"
+                                        disabled={isSavingDept}
+                                        className="bg-indigo-700 hover:bg-indigo-800 text-white font-bold rounded-xl text-xs gap-1.5"
+                                    >
+                                        <Save className="w-3.5 h-3.5" />
+                                        {isSavingDept ? "Saving..." : editingDeptId ? "Save Changes" : "Create Department"}
+                                    </Button>
+                                </div>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            )}
 
             {/* Committee Review & KPI Finalization Modal */}
             {reviewingItem && (

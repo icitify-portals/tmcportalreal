@@ -27,6 +27,7 @@ import { eq, and, desc, asc, sql } from "drizzle-orm"
 import { getServerSession } from "@/lib/session"
 import { revalidatePath } from "next/cache"
 import { v4 as uuidv4 } from "uuid"
+import { normalizeKpiCriteria, type DepartmentKpiCriterion } from "@/lib/department-kpis"
 
 // ============================================================================
 // 1. FOOD TIMETABLE & MEAL RATINGS
@@ -565,6 +566,10 @@ export async function createProgrammeVisitor(data: {
     hostDelegateName?: string
     hostDelegatePhone?: string
     tagNumber?: string
+    expectedExitTime?: string
+    photoUrl?: string
+    overnightApproved?: boolean
+    overnightReason?: string
     securityNotes?: string
 }) {
     const session = await getServerSession()
@@ -579,7 +584,12 @@ export async function createProgrammeVisitor(data: {
             .where(eq(programmeVisitors.programmeId, data.programmeId))
         const tag = data.tagNumber?.trim() || `VIS-${String(Number(count[0]?.count || 0) + 1).padStart(3, '0')}`
 
-        await db.insert(programmeVisitors).values({
+        const parsedExitTime = data.expectedExitTime ? new Date(data.expectedExitTime) : null
+        const validExitTime = parsedExitTime && !isNaN(parsedExitTime.getTime()) ? parsedExitTime : null
+        const overnightApproved = !!data.overnightApproved
+        const actorName = session?.user?.name || "Security Desk"
+
+        const record = {
             id,
             programmeId: data.programmeId,
             visitorName: data.visitorName.trim(),
@@ -590,16 +600,95 @@ export async function createProgrammeVisitor(data: {
             hostDelegateName: data.hostDelegateName?.trim() || null,
             hostDelegatePhone: data.hostDelegatePhone?.trim() || null,
             tagNumber: tag,
+            photoUrl: data.photoUrl || null,
+            checkInTime: new Date(),
+            expectedExitTime: validExitTime,
+            overnightApproved,
+            overnightReason: overnightApproved ? (data.overnightReason?.trim() || "Approved overnight stay") : null,
+            overnightApprovedBy: overnightApproved ? actorName : null,
             status: "CHECKED_IN",
             securityNotes: data.securityNotes?.trim() || null,
-            checkedInBy: session?.user?.name || "Security Desk",
-        })
+            checkedInBy: actorName,
+        }
+
+        await db.insert(programmeVisitors).values(record)
 
         revalidatePath(`/dashboard/admin/programmes/${data.programmeId}/visitors`)
-        return { success: true, id, tagNumber: tag }
+        return { success: true, id, tagNumber: tag, visitor: record }
     } catch (error: any) {
         console.error("Create visitor error:", error)
         return { success: false, error: error.message || "Failed to record visitor" }
+    }
+}
+
+export async function updateVisitorOvernightExemption(
+    visitorId: string,
+    approved: boolean,
+    reason?: string
+) {
+    const session = await getServerSession()
+    if (!session?.user?.id) return { success: false, error: "Unauthorized" }
+
+    try {
+        const [existing] = await db.select().from(programmeVisitors).where(eq(programmeVisitors.id, visitorId)).limit(1)
+        if (!existing) return { success: false, error: "Visitor not found" }
+
+        await db.update(programmeVisitors).set({
+            overnightApproved: approved,
+            overnightReason: approved ? (reason?.trim() || "Approved overnight stay") : null,
+            overnightApprovedBy: approved ? (session.user.name || "Camp Security") : null,
+        }).where(eq(programmeVisitors.id, visitorId))
+
+        revalidatePath(`/dashboard/admin/programmes/${existing.programmeId}/visitors`)
+        return { success: true }
+    } catch (error: any) {
+        console.error("Overnight exemption error:", error)
+        return { success: false, error: error.message || "Failed to update overnight exemption" }
+    }
+}
+
+export async function broadcastVisitorCurfewAnnouncement(programmeId: string) {
+    const session = await getServerSession()
+    if (!session?.user?.id) return { success: false, error: "Unauthorized" }
+
+    try {
+        const onCamp = await db.select()
+            .from(programmeVisitors)
+            .where(and(
+                eq(programmeVisitors.programmeId, programmeId),
+                eq(programmeVisitors.status, "CHECKED_IN")
+            ))
+            .orderBy(asc(programmeVisitors.checkInTime))
+
+        const toDepart = onCamp.filter(v => !v.overnightApproved)
+        if (toDepart.length === 0) {
+            return { success: false, error: "No non-exempted visitors are currently on camp to announce." }
+        }
+
+        const listLines = toDepart.map((v, idx) =>
+            `${idx + 1}. ${v.visitorName} (${v.tagNumber || "No Tag"}) — Host: ${v.hostDelegateName || "N/A"}`
+        ).join("\n")
+
+        const content = `All non-residential day visitors are reminded that camp visiting hours end at 7:00 PM. The following ${toDepart.length} visitor(s) are still checked in on camp and are kindly requested to report to the Security Gate for immediate check-out (unless granted overnight clearance):\n\n${listLines}`
+
+        await db.insert(programmeAnnouncements).values({
+            id: uuidv4(),
+            programmeId,
+            title: `7:00 PM Visitor Curfew Announcement (${toDepart.length} On Camp)`,
+            content,
+            category: "URGENT_DIRECTIVE",
+            priority: "CRITICAL",
+            targetAudience: "ALL_DELEGATES",
+            isPinned: true,
+            authorName: `${session.user.name || "Camp Security Desk"} (Security Directorate)`,
+        })
+
+        revalidatePath(`/dashboard/admin/programmes/${programmeId}/announcements`)
+        revalidatePath(`/programmes/${programmeId}/announcements`)
+        return { success: true, count: toDepart.length }
+    } catch (error: any) {
+        console.error("Broadcast curfew announcement error:", error)
+        return { success: false, error: error.message || "Failed to broadcast announcement" }
     }
 }
 
@@ -931,12 +1020,17 @@ export async function createProgrammeDepartment(data: {
     leadOfficerName?: string
     leadOfficerPhone?: string
     leadOfficerEmail?: string
+    kpiCriteria?: DepartmentKpiCriterion[]
 }) {
     const session = await getServerSession()
     if (!session?.user?.id) return { success: false, error: "Unauthorized" }
 
     try {
         const id = uuidv4()
+        const normalizedKpis = data.kpiCriteria && data.kpiCriteria.length > 0
+            ? normalizeKpiCriteria(data.kpiCriteria)
+            : null
+
         await db.insert(programmeDepartments).values({
             id,
             programmeId: data.programmeId,
@@ -946,13 +1040,77 @@ export async function createProgrammeDepartment(data: {
             leadOfficerName: data.leadOfficerName?.trim() || null,
             leadOfficerPhone: data.leadOfficerPhone?.trim() || null,
             leadOfficerEmail: data.leadOfficerEmail?.trim() || null,
+            kpiCriteria: normalizedKpis,
             status: "ACTIVE",
         })
 
         revalidatePath(`/dashboard/admin/programmes/${data.programmeId}/departments`)
+        revalidatePath(`/programmes/${data.programmeId}/departments/assess`)
         return { success: true, id }
     } catch (error: any) {
         return { success: false, error: error.message }
+    }
+}
+
+export async function updateProgrammeDepartment(
+    departmentId: string,
+    programmeId: string,
+    data: {
+        name: string
+        code: string
+        description?: string
+        leadOfficerName?: string
+        leadOfficerPhone?: string
+        leadOfficerEmail?: string
+        kpiCriteria?: DepartmentKpiCriterion[]
+        status?: string
+    }
+) {
+    const session = await getServerSession()
+    if (!session?.user?.id) return { success: false, error: "Unauthorized" }
+
+    try {
+        const normalizedKpis = data.kpiCriteria && data.kpiCriteria.length > 0
+            ? normalizeKpiCriteria(data.kpiCriteria)
+            : null
+
+        await db.update(programmeDepartments).set({
+            name: data.name.trim(),
+            code: data.code.toUpperCase().replace(/\s+/g, '_'),
+            description: data.description?.trim() || null,
+            leadOfficerName: data.leadOfficerName?.trim() || null,
+            leadOfficerPhone: data.leadOfficerPhone?.trim() || null,
+            leadOfficerEmail: data.leadOfficerEmail?.trim() || null,
+            kpiCriteria: normalizedKpis,
+            status: data.status || "ACTIVE",
+        }).where(and(
+            eq(programmeDepartments.id, departmentId),
+            eq(programmeDepartments.programmeId, programmeId)
+        ))
+
+        revalidatePath(`/dashboard/admin/programmes/${programmeId}/departments`)
+        revalidatePath(`/programmes/${programmeId}/departments/assess`)
+        return { success: true }
+    } catch (error: any) {
+        return { success: false, error: error.message || "Failed to update department" }
+    }
+}
+
+export async function deleteProgrammeDepartment(departmentId: string, programmeId: string) {
+    const session = await getServerSession()
+    if (!session?.user?.id) return { success: false, error: "Unauthorized" }
+
+    try {
+        await db.delete(programmeDepartments).where(and(
+            eq(programmeDepartments.id, departmentId),
+            eq(programmeDepartments.programmeId, programmeId)
+        ))
+
+        revalidatePath(`/dashboard/admin/programmes/${programmeId}/departments`)
+        revalidatePath(`/programmes/${programmeId}/departments/assess`)
+        return { success: true }
+    } catch (error: any) {
+        return { success: false, error: error.message || "Failed to delete department" }
     }
 }
 
@@ -961,21 +1119,35 @@ export async function submitDepartmentAssessment(data: {
     departmentId: string
     registrationId?: string
     evaluatorName?: string
-    overallRating: number
+    overallRating?: number
     efficiencyRating?: number
     serviceRating?: number
     conductRating?: number
     impactRating?: number
+    kpiScores?: Record<string, number>
     commendation?: string
     areasOfImprovement?: string
 }) {
     const session = await getServerSession()
-    if (!data.programmeId || !data.departmentId || !data.overallRating) {
+    const scoreValues = data.kpiScores ? Object.values(data.kpiScores).filter(v => typeof v === "number" && v >= 1 && v <= 5) : []
+    const computedOverall = data.overallRating
+        ? Math.min(5, Math.max(1, Math.round(data.overallRating)))
+        : scoreValues.length > 0
+            ? Math.min(5, Math.max(1, Math.round(scoreValues.reduce((a, b) => a + b, 0) / scoreValues.length)))
+            : 0
+
+    if (!data.programmeId || !data.departmentId || !computedOverall) {
         return { success: false, error: "Please provide a valid rating" }
     }
 
     try {
         const id = uuidv4()
+        const cleanedKpiScores: Record<string, number> | null = data.kpiScores
+            ? Object.fromEntries(
+                Object.entries(data.kpiScores).map(([k, v]) => [k, Math.min(5, Math.max(1, Math.round(Number(v) || 1)))])
+            )
+            : null
+
         await db.insert(programmeDepartmentAssessments).values({
             id,
             programmeId: data.programmeId,
@@ -983,11 +1155,12 @@ export async function submitDepartmentAssessment(data: {
             registrationId: data.registrationId || null,
             userId: session?.user?.id || null,
             evaluatorName: data.evaluatorName?.trim() || session?.user?.name || "Anonymous Delegate",
-            overallRating: Math.min(5, Math.max(1, data.overallRating)),
-            efficiencyRating: data.efficiencyRating ? Math.min(5, Math.max(1, data.efficiencyRating)) : null,
-            serviceRating: data.serviceRating ? Math.min(5, Math.max(1, data.serviceRating)) : null,
-            conductRating: data.conductRating ? Math.min(5, Math.max(1, data.conductRating)) : null,
-            impactRating: data.impactRating ? Math.min(5, Math.max(1, data.impactRating)) : null,
+            overallRating: computedOverall,
+            efficiencyRating: data.efficiencyRating ? Math.min(5, Math.max(1, data.efficiencyRating)) : (cleanedKpiScores?.efficiency ?? null),
+            serviceRating: data.serviceRating ? Math.min(5, Math.max(1, data.serviceRating)) : (cleanedKpiScores?.service ?? null),
+            conductRating: data.conductRating ? Math.min(5, Math.max(1, data.conductRating)) : (cleanedKpiScores?.conduct ?? null),
+            impactRating: data.impactRating ? Math.min(5, Math.max(1, data.impactRating)) : (cleanedKpiScores?.impact ?? null),
+            kpiScores: cleanedKpiScores,
             commendation: data.commendation?.trim() || null,
             areasOfImprovement: data.areasOfImprovement?.trim() || null,
         })
@@ -1025,24 +1198,56 @@ export async function getProgrammeDepartmentKPIOverview(programmeId: string) {
         const results = depts.map(dept => {
             const assessments = allAssessments.filter(a => a.departmentId === dept.id)
             const count = assessments.length
-            const avgOverall = count > 0 
+            const criteria = normalizeKpiCriteria(dept.kpiCriteria)
+
+            const avgOverall = count > 0
                 ? (assessments.reduce((sum, a) => sum + a.overallRating, 0) / count).toFixed(2)
                 : "0.00"
-            const avgEfficiency = count > 0 
+            const avgEfficiency = count > 0
                 ? (assessments.reduce((sum, a) => sum + (a.efficiencyRating || a.overallRating), 0) / count).toFixed(2)
                 : "0.00"
-            const avgService = count > 0 
+            const avgService = count > 0
                 ? (assessments.reduce((sum, a) => sum + (a.serviceRating || a.overallRating), 0) / count).toFixed(2)
                 : "0.00"
-            const avgConduct = count > 0 
+            const avgConduct = count > 0
                 ? (assessments.reduce((sum, a) => sum + (a.conductRating || a.overallRating), 0) / count).toFixed(2)
                 : "0.00"
+
+            const kpiAverages = criteria.map((crit) => {
+                const values: number[] = []
+                for (const a of assessments) {
+                    const scores = (a.kpiScores && typeof a.kpiScores === "object") ? (a.kpiScores as Record<string, number>) : null
+                    if (scores && typeof scores[crit.key] === "number") {
+                        values.push(scores[crit.key])
+                    } else if (crit.key === "efficiency" && a.efficiencyRating) {
+                        values.push(a.efficiencyRating)
+                    } else if (crit.key === "service" && a.serviceRating) {
+                        values.push(a.serviceRating)
+                    } else if (crit.key === "conduct" && a.conductRating) {
+                        values.push(a.conductRating)
+                    } else if (crit.key === "impact") {
+                        values.push(a.impactRating || a.overallRating)
+                    }
+                }
+                const avg = values.length > 0
+                    ? parseFloat((values.reduce((s, v) => s + v, 0) / values.length).toFixed(2))
+                    : 0
+                return {
+                    key: crit.key,
+                    label: crit.label,
+                    description: crit.description || "",
+                    avg,
+                    count: values.length,
+                }
+            })
 
             const review = allReviews.find(r => r.departmentId === dept.id) || null
             const logCount = allLogs.filter(l => l.departmentId === dept.id).length
 
             return {
                 department: dept,
+                kpiCriteria: criteria,
+                kpiAverages,
                 assessmentCount: count,
                 avgOverall: parseFloat(avgOverall),
                 avgEfficiency: parseFloat(avgEfficiency),

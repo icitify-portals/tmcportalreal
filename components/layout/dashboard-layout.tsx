@@ -7,10 +7,16 @@ import { NotificationBell } from "@/components/layout/notification-bell"
 import { AiChatWidget } from "@/components/ai/ai-chat-widget"
 import { Sheet, SheetContent, SheetTrigger, SheetTitle } from "@/components/ui/sheet"
 import { Button } from "@/components/ui/button"
-import { Menu } from "lucide-react"
+import { Menu, Home } from "lucide-react"
+import Link from "next/link"
 import { ImpersonationBanner } from "./impersonation-banner"
 import { ViewAsBanner } from "./view-as-banner"
 import { canManagePostsFromSession } from "@/lib/posts-auth"
+import {
+  MobileBottomNav,
+  MobileHeaderBackAndTitle,
+  ResumeActivityBanner,
+} from "./mobile-nav-bar"
 
 export function DashboardLayout({ children }: { children: React.ReactNode }) {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false)
@@ -116,14 +122,8 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
 
       <div className="flex flex-1 flex-col overflow-hidden">
         {/* Mobile Header */}
-        <header className="flex h-14 items-center gap-4 border-b bg-background px-4 md:hidden">
+        <header className="flex h-14 items-center gap-2 border-b bg-background/95 backdrop-blur-sm px-3 md:hidden print:hidden">
           <Sheet open={isMobileMenuOpen} onOpenChange={setIsMobileMenuOpen}>
-            <SheetTrigger asChild>
-              <Button variant="ghost" size="icon" className="md:hidden">
-                <Menu className="h-5 w-5" />
-                <span className="sr-only">Toggle menu</span>
-              </Button>
-            </SheetTrigger>
             <SheetContent side="left" className="p-0 w-72">
               <SheetTitle className="sr-only">Mobile Navigation Menu</SheetTitle>
               {mounted && (
@@ -139,20 +139,35 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
               )}
             </SheetContent>
           </Sheet>
-          <div className="font-bold text-lg">TMC Portal</div>
-          <div className="ml-auto">
+          {mounted && <MobileHeaderBackAndTitle onOpenMenu={() => setIsMobileMenuOpen(true)} />}
+          <div className="ml-auto flex items-center gap-1">
+            <Button variant="ghost" size="icon" asChild className="h-9 w-9 rounded-xl" title="Go to Home">
+              <Link href="/">
+                <Home className="h-4 w-4 text-emerald-700" />
+                <span className="sr-only">Home</span>
+              </Link>
+            </Button>
             {mounted && <NotificationBell />}
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto">
+        <main className="flex-1 overflow-y-auto pb-20 md:pb-0">
           <div className="container mx-auto p-4 md:p-6">
             <div className="hidden md:flex justify-end mb-4">
               {mounted && <NotificationBell />}
             </div>
+            {mounted && <ResumeActivityBanner className="mb-4" />}
             {mounted && children}
           </div>
         </main>
+
+        {/* Intuitive Mobile Sticky Bottom Navigation */}
+        {mounted && (
+          <MobileBottomNav
+            userRole={userRole}
+            onOpenMenu={() => setIsMobileMenuOpen(true)}
+          />
+        )}
       </div>
       </div>
       {mounted && <AiChatWidget />}

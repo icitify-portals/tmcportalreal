@@ -7,10 +7,11 @@ import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import {
     Home, Heart, Menu, Building2, BookOpen,
-    MapPin, ChevronDown, Info, FileText, LogIn, UserPlus, Award, LayoutDashboard, Activity, Calendar, ClipboardList
+    MapPin, ChevronDown, Info, FileText, LogIn, UserPlus, Award, LayoutDashboard, Activity, Calendar, ClipboardList, History, ArrowLeft
 } from "lucide-react"
 import { Sheet, SheetContent, SheetTrigger, SheetTitle } from "@/components/ui/sheet"
 import { useSession } from "next-auth/react"
+import { useActivityTrail } from "@/components/layout/mobile-nav-bar"
 
 const aboutItems = [
     { title: "About Us", href: "/about", icon: Info },
@@ -35,6 +36,7 @@ export function PublicNav() {
     const aboutRef = useRef<HTMLDivElement>(null)
     const pathname = usePathname()
     const { data: session, status } = useSession()
+    const { lastActivity, goBack } = useActivityTrail()
 
     useEffect(() => { setMounted(true) }, [])
 
@@ -215,11 +217,42 @@ export function PublicNav() {
                 </div>
 
                 {/* ── Mobile Nav ─────────────────────────────────────────── */}
-                <div className="flex md:hidden items-center gap-2">
-                    <span className="font-extrabold text-base tracking-tight">TMC Portal</span>
+                <div className="flex md:hidden items-center gap-1.5">
+                    {pathname !== "/" && (
+                        <Button
+                            variant="ghost"
+                            size="icon"
+                            onClick={goBack}
+                            className="text-white hover:bg-white/10 h-9 w-9"
+                            title="Back to previous activity"
+                        >
+                            <ArrowLeft className="h-4 w-4" />
+                            <span className="sr-only">Back</span>
+                        </Button>
+                    )}
+                    {lastActivity && pathname === "/" && (
+                        <Link
+                            href={lastActivity.path}
+                            className="flex items-center gap-1 bg-white/15 hover:bg-white/25 text-white px-2.5 py-1.5 rounded-full text-[11px] font-bold max-w-[140px] truncate"
+                            title={`Continue: ${lastActivity.label}`}
+                        >
+                            <History className="h-3.5 w-3.5 shrink-0" />
+                            <span className="truncate">{lastActivity.label}</span>
+                        </Link>
+                    )}
+                    {pathname !== "/" && (
+                        <Link
+                            href="/"
+                            className="flex items-center justify-center h-9 w-9 rounded-md text-white hover:bg-white/10"
+                            title="Home"
+                        >
+                            <Home className="h-4 w-4" />
+                            <span className="sr-only">Home</span>
+                        </Link>
+                    )}
                     <Sheet open={isOpen} onOpenChange={setIsOpen}>
                         <SheetTrigger asChild>
-                            <Button variant="ghost" size="icon" className="text-white hover:bg-white/10">
+                            <Button variant="ghost" size="icon" className="text-white hover:bg-white/10 h-9 w-9">
                                 <Menu className="h-5 w-5" />
                                 <span className="sr-only">Toggle menu</span>
                             </Button>
@@ -237,6 +270,21 @@ export function PublicNav() {
                             </div>
 
                             <div className="flex flex-col py-3 overflow-y-auto">
+                                {lastActivity && (
+                                    <div className="px-4 pb-3 mb-2 border-b border-green-700/80">
+                                        <Link
+                                            href={lastActivity.path}
+                                            onClick={() => setIsOpen(false)}
+                                            className="flex items-center gap-2.5 rounded-xl bg-white/15 hover:bg-white/25 px-3 py-2.5 text-xs font-bold text-white transition-colors"
+                                        >
+                                            <History className="h-4 w-4 shrink-0 text-emerald-200" />
+                                            <div className="min-w-0">
+                                                <span className="block text-[9px] uppercase tracking-wider text-emerald-200">Resume Activity</span>
+                                                <span className="block truncate">{lastActivity.label}</span>
+                                            </div>
+                                        </Link>
+                                    </div>
+                                )}
                                 {/* Home */}
                                 <Link href="/"
                                     onClick={() => setIsOpen(false)}

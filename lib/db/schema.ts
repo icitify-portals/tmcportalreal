@@ -3,6 +3,7 @@ import {
     varchar,
     timestamp,
     text,
+    mediumtext,
     int,
     boolean,
     json,
@@ -1347,8 +1348,13 @@ export const programmeVisitors = mysqlTable("programme_visitors", {
     hostDelegateName: varchar("hostDelegateName", { length: 255 }),
     hostDelegatePhone: varchar("hostDelegatePhone", { length: 50 }),
     tagNumber: varchar("tagNumber", { length: 50 }), // e.g. "VIS-001"
+    photoUrl: mediumtext("photoUrl"), // Captured face snapshot (data URL or uploaded image)
     checkInTime: timestamp("checkInTime", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`),
+    expectedExitTime: timestamp("expectedExitTime", { mode: "date", fsp: 3 }),
     checkOutTime: timestamp("checkOutTime", { mode: "date", fsp: 3 }),
+    overnightApproved: boolean("overnightApproved").default(false),
+    overnightReason: text("overnightReason"),
+    overnightApprovedBy: varchar("overnightApprovedBy", { length: 255 }),
     status: varchar("status", { length: 50 }).default('CHECKED_IN'), // 'CHECKED_IN', 'CHECKED_OUT', 'EXPECTED'
     securityNotes: text("securityNotes"),
     checkedInBy: varchar("checkedInBy", { length: 255 }),
@@ -1409,6 +1415,7 @@ export const programmeDepartments = mysqlTable("programme_departments", {
     leadOfficerName: varchar("leadOfficerName", { length: 255 }),
     leadOfficerPhone: varchar("leadOfficerPhone", { length: 50 }),
     leadOfficerEmail: varchar("leadOfficerEmail", { length: 255 }),
+    kpiCriteria: json("kpiCriteria").$type<Array<{ key: string; label: string; description?: string }>>(),
     displayOrder: int("displayOrder").default(0),
     status: varchar("status", { length: 50 }).default('ACTIVE'), // 'ACTIVE', 'INACTIVE'
     createdAt: timestamp("createdAt", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`),
@@ -1428,6 +1435,7 @@ export const programmeDepartmentAssessments = mysqlTable("programme_department_a
     serviceRating: int("serviceRating"), // 1 to 5 (Quality of deliverable)
     conductRating: int("conductRating"), // 1 to 5 (Courteousness, interpersonal manners)
     impactRating: int("impactRating"), // 1 to 5 (Overall satisfaction)
+    kpiScores: json("kpiScores").$type<Record<string, number>>(), // Dynamic per-department KPI scores
     commendation: text("commendation"),
     areasOfImprovement: text("areasOfImprovement"),
     createdAt: timestamp("createdAt", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`),

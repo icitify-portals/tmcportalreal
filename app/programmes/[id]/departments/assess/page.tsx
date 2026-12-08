@@ -24,6 +24,7 @@ import {
 import Link from "next/link"
 import { toast } from "sonner"
 import { getProgrammeDepartments, submitDepartmentAssessment } from "@/lib/actions/programme-camp-ops"
+import { normalizeKpiCriteria, type DepartmentKpiCriterion } from "@/lib/department-kpis"
 
 export default function DelegateDepartmentAssessmentPage() {
     const params = useParams()
@@ -35,11 +36,8 @@ export default function DelegateDepartmentAssessmentPage() {
     const [loading, setLoading] = useState(true)
     const [selectedDeptId, setSelectedDeptId] = useState("")
 
-    // Ratings 1 to 5
-    const [overallRating, setOverallRating] = useState(5)
-    const [efficiencyRating, setEfficiencyRating] = useState(5)
-    const [serviceRating, setServiceRating] = useState(5)
-    const [conductRating, setConductRating] = useState(5)
+    // Dynamic per-department KPI ratings (1 to 5)
+    const [kpiScores, setKpiScores] = useState<Record<string, number>>({})
 
     const [commendation, setCommendation] = useState("")
     const [areasOfImprovement, setAreasOfImprovement] = useState("")
@@ -48,6 +46,15 @@ export default function DelegateDepartmentAssessmentPage() {
     const [isSubmitting, setIsSubmitting] = useState(false)
     const [submittedDeptName, setSubmittedDeptName] = useState<string | null>(null)
 
+    const initScoresForDept = (dept: any) => {
+        const criteria = normalizeKpiCriteria(dept?.kpiCriteria)
+        const initial: Record<string, number> = {}
+        for (const c of criteria) {
+            initial[c.key] = 5
+        }
+        setKpiScores(initial)
+    }
+
     useEffect(() => {
         const load = async () => {
             setLoading(true)
@@ -55,11 +62,17 @@ export default function DelegateDepartmentAssessmentPage() {
             if (res.success && res.data.length > 0) {
                 setDepartments(res.data)
                 setSelectedDeptId(res.data[0].id)
+                initScoresForDept(res.data[0])
             }
             setLoading(false)
         }
         if (id) load()
     }, [id])
+
+    const handleSelectDepartment = (dept: any) => {
+        setSelectedDeptId(dept.id)
+        initScoresForDept(dept)
+    }
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault()
@@ -70,16 +83,18 @@ export default function DelegateDepartmentAssessmentPage() {
 
         setIsSubmitting(true)
         const chosenDept = departments.find(d => d.id === selectedDeptId)
+        const values = Object.values(kpiScores)
+        const avgOverall = values.length > 0
+            ? Math.round(values.reduce((s, v) => s + v, 0) / values.length)
+            : 5
 
         const res = await submitDepartmentAssessment({
             programmeId: id,
             departmentId: selectedDeptId,
             registrationId: registrationId || undefined,
             evaluatorName: isAnonymous ? "Anonymous Delegate" : evaluatorName,
-            overallRating,
-            efficiencyRating,
-            serviceRating,
-            conductRating,
+            overallRating: avgOverall,
+            kpiScores,
             commendation,
             areasOfImprovement,
         })
@@ -129,6 +144,7 @@ export default function DelegateDepartmentAssessmentPage() {
     )
 
     const selectedDept = departments.find(d => d.id === selectedDeptId)
+    const activeKpiCriteria: DepartmentKpiCriterion[] = normalizeKpiCriteria(selectedDept?.kpiCriteria)
 
     return (
         <div className="min-h-screen bg-gray-50 flex flex-col">
@@ -215,7 +231,7 @@ export default function DelegateDepartmentAssessmentPage() {
                                                 <button
                                                     type="button"
                                                     key={d.id}
-                                                    onClick={() => setSelectedDeptId(d.id)}
+                                                    onClick={() => handleSelectDepartment(d)}
                                                     className={`p-3 rounded-2xl border text-left transition-all flex flex-col justify-between ${
                                                         isSelected 
                                                             ? "border-emerald-600 bg-emerald-50/60 ring-2 ring-emerald-500/20" 
@@ -247,42 +263,28 @@ export default function DelegateDepartmentAssessmentPage() {
                                             <p className="text-[11px] text-gray-500">{selectedDept.description}</p>
                                         </div>
                                         <Badge className="bg-emerald-100 text-emerald-800 text-[10px] font-bold">
-                                            4 KPI Dimensions
+                                            {activeKpiCriteria.length} KPI Dimension{activeKpiCriteria.length === 1 ? "" : "s"}
                                         </Badge>
                                     </div>
                                 )}
 
-                                {/* KPI Ratings Grid */}
+                                {/* Dynamic KPI Ratings Grid */}
                                 <div className="space-y-3 pt-2">
                                     <Label className="text-xs font-black uppercase tracking-wider text-gray-600">
                                         Performance Ratings (1 = Poor, 5 = Excellent)
                                     </Label>
 
                                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                        {renderStarSelector(
-                                            overallRating, 
-                                            setOverallRating, 
-                                            "1. Overall Effectiveness", 
-                                            "General satisfaction with delivery"
-                                        )}
-                                        {renderStarSelector(
-                                            efficiencyRating, 
-                                            setEfficiencyRating, 
-                                            "2. Punctuality & Readiness", 
-                                            "Speed, adherence to time, readiness"
-                                        )}
-                                        {renderStarSelector(
-                                            serviceRating, 
-                                            setServiceRating, 
-                                            "3. Service Quality", 
-                                            "Excellence of execution and output"
-                                        )}
-                                        {renderStarSelector(
-                                            conductRating, 
-                                            setConductRating, 
-                                            "4. Courteousness & Demeanour", 
-                                            "Polite conduct and patient interaction"
-                                        )}
+                                        {activeKpiCriteria.map((kpi, idx) => (
+                                            <div key={kpi.key}>
+                                                {renderStarSelector(
+                                                    kpiScores[kpi.key] ?? 5,
+                                                    (val) => setKpiScores(prev => ({ ...prev, [kpi.key]: val })),
+                                                    `${idx + 1}. ${kpi.label}`,
+                                                    kpi.description || "Rate performance on this KPI"
+                                                )}
+                                            </div>
+                                        ))}
                                     </div>
                                 </div>
 
