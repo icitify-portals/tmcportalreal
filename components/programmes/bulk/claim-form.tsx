@@ -102,14 +102,14 @@ export function ClaimForm({ token, registration, programme }: { token: string; r
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                         {(isNigeria || isBenin) ? (
                             <div>
-                                <Label>{isBenin ? "Commune (LGA)" : "LGA"}</Label>
+                                <Label>{isBenin ? "Commune (LGA)" : data.state === "Lagos" ? "LGA / LCDA" : "LGA"}</Label>
                                 <select
                                     value={data.lga}
                                     onChange={(e) => setData({ ...data, lga: e.target.value })}
                                     disabled={!data.state}
                                     className="w-full h-9 border rounded-md px-3 text-sm disabled:opacity-50"
                                 >
-                                    <option value="">{data.state ? (isBenin ? "Select commune…" : "Select LGA…") : "Select state first"}</option>
+                                    <option value="">{data.state ? (isBenin ? "Select commune…" : data.state === "Lagos" ? "Select LGA / LCDA…" : "Select LGA…") : "Select state first"}</option>
                                     {selectedStateData?.lgas.map(lga => (
                                         <option key={lga} value={lga}>{lga}</option>
                                     ))}

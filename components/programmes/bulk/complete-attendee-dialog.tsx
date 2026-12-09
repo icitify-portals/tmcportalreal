@@ -162,14 +162,14 @@ export function CompleteAttendeeDialog({
                         <div>
                             {(isNigeria || isBenin) ? (
                                 <div>
-                                    <Label>{isBenin ? "Commune (LGA)" : "LGA"}</Label>
+                                    <Label>{isBenin ? "Commune (LGA)" : form.state === "Lagos" ? "LGA / LCDA" : "LGA"}</Label>
                                     <select
                                         value={form.lga}
                                         onChange={(e) => setForm({ ...form, lga: e.target.value })}
                                         disabled={!form.state}
                                         className="w-full h-9 border rounded-md px-3 text-sm disabled:opacity-50"
                                     >
-                                        <option value="">{form.state ? (isBenin ? "Select commune…" : "Select LGA…") : "Select state first"}</option>
+                                        <option value="">{form.state ? (isBenin ? "Select commune…" : form.state === "Lagos" ? "Select LGA / LCDA…" : "Select LGA…") : "Select state first"}</option>
                                         {selectedStateData?.lgas.map(l => (
                                             <option key={l} value={l}>{l}</option>
                                         ))}

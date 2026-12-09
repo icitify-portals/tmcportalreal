@@ -155,14 +155,14 @@ export function SponsoredClaimForm({ sponsorCode, programmeTitle }: { sponsorCod
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {(isNigeria || isBenin) ? (
                     <div>
-                        <Label>{isBenin ? "Commune (LGA)" : "LGA"}</Label>
+                        <Label>{isBenin ? "Commune (LGA)" : state === "Lagos" ? "LGA / LCDA" : "LGA"}</Label>
                         <select
                             value={lga}
                             onChange={(e) => setLga(e.target.value)}
                             disabled={!state}
                             className="w-full h-9 border rounded-md px-3 text-sm disabled:opacity-50"
                         >
-                            <option value="">{state ? (isBenin ? "Select commune…" : "Select LGA…") : "Select state first"}</option>
+                            <option value="">{state ? (isBenin ? "Select commune…" : state === "Lagos" ? "Select LGA / LCDA…" : "Select LGA…") : "Select state first"}</option>
                             {selectedStateData?.lgas.map(l => (
                                 <option key={l} value={l}>{l}</option>
                             ))}
