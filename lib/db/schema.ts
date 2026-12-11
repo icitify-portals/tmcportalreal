@@ -1363,23 +1363,49 @@ export const programmeVisitors = mysqlTable("programme_visitors", {
     updatedAt: timestamp("updatedAt", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`).$defaultFn(() => new Date()).$onUpdateFn(() => new Date()),
 });
 
-// Camp Gate Pass / Delegate In & Out Movement Tracker
+// Camp Gate Pass / Delegate Exit Permit & Movement Tracker
+// Workflow: PENDING_WAKIL -> WAKIL_APPROVED -> ACTIVE (Temporary) / EXITED_FINAL (Permanent) -> RETURNED / RETURNED_LATE
+// Rejections: WAKIL_REJECTED, SECURITY_REJECTED, CANCELLED
 export const programmeGatePasses = mysqlTable("programme_gate_passes", {
     id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
     programmeId: varchar("programmeId", { length: 255 }).notNull().references(() => programmes.id, { onDelete: "cascade" }),
     registrationId: varchar("registrationId", { length: 255 }),
+    requestCode: varchar("requestCode", { length: 64 }), // e.g. "EXIT-2026-A1B2C3"
+    requesterUserId: varchar("requesterUserId", { length: 255 }),
     delegateName: varchar("delegateName", { length: 255 }).notNull(),
     phoneNumber: varchar("phoneNumber", { length: 50 }).notNull(),
-    passNumber: varchar("passNumber", { length: 50 }).notNull(), // e.g. "GP-1001"
-    reason: varchar("reason", { length: 255 }).notNull(), // 'MEDICAL', 'OFFICIAL_ASSIGNMENT', 'PERSONAL_EMERGENCY', 'ATM_ERRAND', 'OTHER'
+    delegateEmail: varchar("delegateEmail", { length: 255 }),
+    state: varchar("state", { length: 255 }),
+    localGovernment: varchar("localGovernment", { length: 255 }),
+    branch: varchar("branch", { length: 255 }),
+    exitType: varchar("exitType", { length: 32 }).default('TEMPORARY'), // 'TEMPORARY' | 'FINAL_EXIT'
+    passNumber: varchar("passNumber", { length: 50 }).notNull(), // Updated to permitNumber when issued
+    reason: varchar("reason", { length: 255 }).notNull(), // 'MEDICAL', 'OFFICIAL_ASSIGNMENT', 'PERSONAL_EMERGENCY', 'ATM_ERRAND', 'EARLY_DEPARTURE', 'OTHER'
     destination: varchar("destination", { length: 255 }).notNull(),
+    requestedExitTime: timestamp("requestedExitTime", { mode: "date", fsp: 3 }),
     exitTime: timestamp("exitTime", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`),
-    expectedReturnTime: timestamp("expectedReturnTime", { mode: "date", fsp: 3 }).notNull(),
+    expectedReturnTime: timestamp("expectedReturnTime", { mode: "date", fsp: 3 }),
     actualReturnTime: timestamp("actualReturnTime", { mode: "date", fsp: 3 }),
-    status: varchar("status", { length: 50 }).default('ACTIVE'), // 'ACTIVE', 'RETURNED', 'OVERDUE', 'CANCELLED'
+    status: varchar("status", { length: 50 }).default('PENDING_WAKIL'), // 'PENDING_WAKIL', 'WAKIL_APPROVED', 'WAKIL_REJECTED', 'ACTIVE', 'EXITED_FINAL', 'RETURNED', 'RETURNED_LATE', 'OVERDUE', 'SECURITY_REJECTED', 'CANCELLED'
+    // Stage 1: Local Government Wakil Approval
+    wakilApprovedBy: varchar("wakilApprovedBy", { length: 255 }),
+    wakilApprovedByUserId: varchar("wakilApprovedByUserId", { length: 255 }),
+    wakilApprovedAt: timestamp("wakilApprovedAt", { mode: "date", fsp: 3 }),
+    wakilNotes: text("wakilNotes"),
+    // Stage 2: Security Unit Exit Permit Issuance
+    permitNumber: varchar("permitNumber", { length: 64 }), // e.g. "EP-2026-0001"
+    permitIssuedBy: varchar("permitIssuedBy", { length: 255 }),
+    permitIssuedByUserId: varchar("permitIssuedByUserId", { length: 255 }),
+    permitIssuedAt: timestamp("permitIssuedAt", { mode: "date", fsp: 3 }),
+    securityNotes: text("securityNotes"),
+    // Legacy & gate tracking fields
     approvedBy: varchar("approvedBy", { length: 255 }),
     securityOfficerExit: varchar("securityOfficerExit", { length: 255 }),
     securityOfficerReturn: varchar("securityOfficerReturn", { length: 255 }),
+    // Rejection audit
+    rejectionReason: text("rejectionReason"),
+    rejectedBy: varchar("rejectedBy", { length: 255 }),
+    rejectedAt: timestamp("rejectedAt", { mode: "date", fsp: 3 }),
     notes: text("notes"),
     createdAt: timestamp("createdAt", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`),
     updatedAt: timestamp("updatedAt", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`).$defaultFn(() => new Date()).$onUpdateFn(() => new Date()),

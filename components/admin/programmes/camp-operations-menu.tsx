@@ -109,7 +109,7 @@ export function CampOperationsMenu({ programmeId }: { programmeId: string }) {
                 <DropdownMenuItem asChild className="rounded-xl cursor-pointer">
                     <Link href={`/dashboard/admin/programmes/${programmeId}/gate-pass`} className="flex items-center gap-2 py-2">
                         <DoorOpen className="h-4 w-4 text-amber-600" />
-                        <span className="font-semibold text-xs">Gate Pass & Movement</span>
+                        <span className="font-semibold text-xs">Camp Exit Permits & Reports</span>
                     </Link>
                 </DropdownMenuItem>
 

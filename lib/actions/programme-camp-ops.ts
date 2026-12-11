@@ -732,11 +732,68 @@ export async function deleteProgrammeVisitor(visitorId: string) {
 }
 
 // ============================================================================
-// 5. CAMP GATE PASS / IN & OUT MOVEMENT TRACKER
+// 5. CAMP EXIT PROCEDURES, GATE PASSES & DAILY MOVEMENT REPORTS
+// Workflow: Delegate Request (PENDING_WAKIL) -> LG Wakil Approval (WAKIL_APPROVED)
+//           -> Security Unit Permit Issuance (ACTIVE / EXITED_FINAL)
+//           -> Return Check-In (RETURNED / RETURNED_LATE) & Daily Reports
 // ============================================================================
+
+let gatePassColumnsEnsured: Promise<void> | null = null
+
+async function ensureGatePassWorkflowColumns(): Promise<void> {
+    if (gatePassColumnsEnsured) return gatePassColumnsEnsured
+    gatePassColumnsEnsured = (async () => {
+        try {
+            const res: any = await db.execute(sql.raw("SHOW COLUMNS FROM `programme_gate_passes`"))
+            const rows: any[] = Array.isArray(res?.[0]) ? res[0] : Array.isArray(res) ? res : []
+            const existingCols = new Set(rows.map((r: any) => String(r.Field || r.field || "")))
+
+            const requiredCols: Array<{ name: string; def: string }> = [
+                { name: "requestCode", def: "VARCHAR(64) NULL" },
+                { name: "requesterUserId", def: "VARCHAR(255) NULL" },
+                { name: "delegateEmail", def: "VARCHAR(255) NULL" },
+                { name: "state", def: "VARCHAR(255) NULL" },
+                { name: "localGovernment", def: "VARCHAR(255) NULL" },
+                { name: "branch", def: "VARCHAR(255) NULL" },
+                { name: "exitType", def: "VARCHAR(32) DEFAULT 'TEMPORARY'" },
+                { name: "requestedExitTime", def: "TIMESTAMP(3) NULL" },
+                { name: "wakilApprovedBy", def: "VARCHAR(255) NULL" },
+                { name: "wakilApprovedByUserId", def: "VARCHAR(255) NULL" },
+                { name: "wakilApprovedAt", def: "TIMESTAMP(3) NULL" },
+                { name: "wakilNotes", def: "TEXT NULL" },
+                { name: "permitNumber", def: "VARCHAR(64) NULL" },
+                { name: "permitIssuedBy", def: "VARCHAR(255) NULL" },
+                { name: "permitIssuedByUserId", def: "VARCHAR(255) NULL" },
+                { name: "permitIssuedAt", def: "TIMESTAMP(3) NULL" },
+                { name: "securityNotes", def: "TEXT NULL" },
+                { name: "rejectionReason", def: "TEXT NULL" },
+                { name: "rejectedBy", def: "VARCHAR(255) NULL" },
+                { name: "rejectedAt", def: "TIMESTAMP(3) NULL" },
+            ]
+
+            const missing = requiredCols.filter((c) => !existingCols.has(c.name))
+            if (missing.length > 0) {
+                const addClauses = missing.map((c) => `ADD COLUMN \`${c.name}\` ${c.def}`).join(", ")
+                await db.execute(sql.raw(`ALTER TABLE \`programme_gate_passes\` MODIFY COLUMN \`expectedReturnTime\` TIMESTAMP(3) NULL, ${addClauses}`))
+                if (missing.some((c) => c.name === "permitNumber")) {
+                    await db.execute(
+                        sql.raw(
+                            "UPDATE `programme_gate_passes` SET `permitNumber` = COALESCE(`permitNumber`, `passNumber`), `permitIssuedAt` = COALESCE(`permitIssuedAt`, `exitTime`, `createdAt`), `permitIssuedBy` = COALESCE(`permitIssuedBy`, `securityOfficerExit`, `approvedBy`), `exitType` = COALESCE(`exitType`, 'TEMPORARY') WHERE `status` IN ('ACTIVE', 'RETURNED', 'RETURNED_LATE', 'OVERDUE')"
+                        )
+                    )
+                }
+            }
+        } catch (err) {
+            console.error("ensureGatePassWorkflowColumns warning:", err)
+            gatePassColumnsEnsured = null
+        }
+    })()
+    return gatePassColumnsEnsured
+}
 
 export async function getProgrammeGatePasses(programmeId: string) {
     try {
+        await ensureGatePassWorkflowColumns()
         const passes = await db.select()
             .from(programmeGatePasses)
             .where(eq(programmeGatePasses.programmeId, programmeId))
@@ -749,60 +806,439 @@ export async function getProgrammeGatePasses(programmeId: string) {
     }
 }
 
+export async function getProgrammeGatePassById(passId: string) {
+    try {
+        await ensureGatePassWorkflowColumns()
+        const [pass] = await db.select()
+            .from(programmeGatePasses)
+            .where(eq(programmeGatePasses.id, passId))
+            .limit(1)
+
+        if (!pass) return { success: false, error: "Exit permit record not found", data: null, programme: null }
+
+        const [prog] = await db.select()
+            .from(programmes)
+            .where(eq(programmes.id, pass.programmeId))
+            .limit(1)
+
+        return { success: true, data: pass, programme: prog || null }
+    } catch (error: any) {
+        console.error("Error fetching gate pass by ID:", error)
+        return { success: false, error: error.message || "Failed to fetch exit permit", data: null, programme: null }
+    }
+}
+
+export async function getDelegateRegistrationProfile(programmeId: string) {
+    const session = await getServerSession()
+    if (!session?.user?.id && !session?.user?.email) {
+        return { success: true, data: null }
+    }
+
+    try {
+        const conditions = []
+        if (session.user.id) conditions.push(eq(programmeRegistrations.userId, session.user.id))
+        if (session.user.email) conditions.push(eq(programmeRegistrations.email, session.user.email))
+
+        const [reg] = await db.select({
+            id: programmeRegistrations.id,
+            name: programmeRegistrations.name,
+            email: programmeRegistrations.email,
+            phone: programmeRegistrations.phone,
+            state: programmeRegistrations.state,
+            lga: programmeRegistrations.lga,
+            branch: programmeRegistrations.branch,
+        })
+            .from(programmeRegistrations)
+            .where(and(
+                eq(programmeRegistrations.programmeId, programmeId),
+                conditions.length > 1 ? or(...conditions) : conditions[0]
+            ))
+            .limit(1)
+
+        return { success: true, data: reg || null }
+    } catch (error: any) {
+        console.error("getDelegateRegistrationProfile error:", error)
+        return { success: false, data: null }
+    }
+}
+
+export async function lookupDelegateExitRequests(programmeId: string, query?: string) {
+    try {
+        await ensureGatePassWorkflowColumns()
+        const session = await getServerSession()
+        const trimmed = query?.trim()
+
+        if (trimmed) {
+            const matches = await db.select()
+                .from(programmeGatePasses)
+                .where(and(
+                    eq(programmeGatePasses.programmeId, programmeId),
+                    or(
+                        eq(programmeGatePasses.requestCode, trimmed.toUpperCase()),
+                        eq(programmeGatePasses.permitNumber, trimmed.toUpperCase()),
+                        eq(programmeGatePasses.passNumber, trimmed.toUpperCase()),
+                        eq(programmeGatePasses.phoneNumber, trimmed),
+                        eq(programmeGatePasses.delegateEmail, trimmed)
+                    )
+                ))
+                .orderBy(desc(programmeGatePasses.createdAt))
+
+            return { success: true, data: matches }
+        }
+
+        if (session?.user?.id || session?.user?.email) {
+            const userConditions = []
+            if (session.user.id) userConditions.push(eq(programmeGatePasses.requesterUserId, session.user.id))
+            if (session.user.email) userConditions.push(eq(programmeGatePasses.delegateEmail, session.user.email))
+
+            const mine = await db.select()
+                .from(programmeGatePasses)
+                .where(and(
+                    eq(programmeGatePasses.programmeId, programmeId),
+                    userConditions.length > 1 ? or(...userConditions) : userConditions[0]
+                ))
+                .orderBy(desc(programmeGatePasses.createdAt))
+
+            return { success: true, data: mine }
+        }
+
+        return { success: true, data: [] }
+    } catch (error: any) {
+        console.error("lookupDelegateExitRequests error:", error)
+        return { success: false, error: error.message || "Lookup failed", data: [] }
+    }
+}
+
+// STAGE 1: Delegate initiates a request to leave the camp site
+export async function submitDelegateExitRequest(data: {
+    programmeId: string
+    registrationId?: string
+    delegateName: string
+    phoneNumber: string
+    delegateEmail?: string
+    state?: string
+    localGovernment: string
+    branch?: string
+    exitType: "TEMPORARY" | "FINAL_EXIT"
+    reason: string
+    destination: string
+    requestedExitTime?: string
+    expectedReturnTime?: string
+    notes?: string
+}) {
+    await ensureGatePassWorkflowColumns()
+    const session = await getServerSession()
+
+    if (
+        !data.programmeId ||
+        !data.delegateName?.trim() ||
+        !data.phoneNumber?.trim() ||
+        !data.localGovernment?.trim() ||
+        !data.reason?.trim() ||
+        !data.destination?.trim()
+    ) {
+        return { success: false, error: "Please fill out delegate name, phone, Local Government, reason, and destination." }
+    }
+
+    const exitType = data.exitType === "FINAL_EXIT" ? "FINAL_EXIT" : "TEMPORARY"
+    if (exitType === "TEMPORARY" && !data.expectedReturnTime) {
+        return { success: false, error: "Expected return time is required for a temporary camp exit." }
+    }
+
+    try {
+        const id = uuidv4()
+        const requestCode = generateShortCode("EXIT")
+
+        // Auto-resolve registrationId if not explicitly passed
+        let resolvedRegId = data.registrationId || null
+        if (!resolvedRegId) {
+            const lookupConds = []
+            if (session?.user?.id) lookupConds.push(eq(programmeRegistrations.userId, session.user.id))
+            if (data.delegateEmail?.trim()) lookupConds.push(eq(programmeRegistrations.email, data.delegateEmail.trim()))
+            if (data.phoneNumber?.trim()) lookupConds.push(eq(programmeRegistrations.phone, data.phoneNumber.trim()))
+
+            if (lookupConds.length > 0) {
+                const [reg] = await db.select({ id: programmeRegistrations.id })
+                    .from(programmeRegistrations)
+                    .where(and(
+                        eq(programmeRegistrations.programmeId, data.programmeId),
+                        lookupConds.length > 1 ? or(...lookupConds) : lookupConds[0]
+                    ))
+                    .limit(1)
+                if (reg) resolvedRegId = reg.id
+            }
+        }
+
+        const requestedExitDate = data.requestedExitTime ? new Date(data.requestedExitTime) : new Date()
+        const expectedReturnDate = exitType === "TEMPORARY" && data.expectedReturnTime
+            ? new Date(data.expectedReturnTime)
+            : null
+
+        await db.insert(programmeGatePasses).values({
+            id,
+            programmeId: data.programmeId,
+            registrationId: resolvedRegId,
+            requestCode,
+            requesterUserId: session?.user?.id || null,
+            delegateName: data.delegateName.trim(),
+            phoneNumber: data.phoneNumber.trim(),
+            delegateEmail: data.delegateEmail?.trim() || session?.user?.email || null,
+            state: data.state?.trim() || null,
+            localGovernment: data.localGovernment.trim(),
+            branch: data.branch?.trim() || null,
+            exitType,
+            passNumber: requestCode, // Replaced with official Permit # once Security Unit issues permit
+            reason: data.reason.trim(),
+            destination: data.destination.trim(),
+            requestedExitTime: requestedExitDate,
+            exitTime: requestedExitDate,
+            expectedReturnTime: expectedReturnDate,
+            status: "PENDING_WAKIL",
+            notes: data.notes?.trim() || null,
+        })
+
+        revalidatePath(`/programmes/${data.programmeId}/gate-pass`)
+        revalidatePath(`/dashboard/admin/programmes/${data.programmeId}/gate-pass`)
+        return { success: true, id, requestCode }
+    } catch (error: any) {
+        console.error("submitDelegateExitRequest error:", error)
+        return { success: false, error: error.message || "Failed to submit camp exit request" }
+    }
+}
+
+// STAGE 2: Local Government Wakil reviews and approves (or rejects) the delegate's exit request
+export async function wakilReviewExitRequest(data: {
+    passId: string
+    decision: "APPROVE" | "REJECT"
+    wakilName?: string
+    wakilNotes?: string
+    rejectionReason?: string
+}) {
+    await ensureGatePassWorkflowColumns()
+    const session = await getServerSession()
+    if (!session?.user?.id) {
+        return { success: false, error: "Unauthorized. Please sign in as a Local Government Wakil or authorized officer." }
+    }
+
+    try {
+        const [existing] = await db.select()
+            .from(programmeGatePasses)
+            .where(eq(programmeGatePasses.id, data.passId))
+            .limit(1)
+
+        if (!existing) return { success: false, error: "Exit request not found" }
+        if (existing.status !== "PENDING_WAKIL") {
+            return { success: false, error: `Request cannot be reviewed by Wakil at status: ${existing.status}` }
+        }
+
+        const actorName = data.wakilName?.trim() || session.user.name || "Local Government Wakil"
+        const now = new Date()
+
+        if (data.decision === "APPROVE") {
+            await db.update(programmeGatePasses).set({
+                status: "WAKIL_APPROVED",
+                wakilApprovedBy: actorName,
+                wakilApprovedByUserId: session.user.id,
+                wakilApprovedAt: now,
+                wakilNotes: data.wakilNotes?.trim() || null,
+                approvedBy: `${actorName} (Wakil - ${existing.localGovernment || "LGA"})`,
+            }).where(eq(programmeGatePasses.id, data.passId))
+        } else {
+            if (!data.rejectionReason?.trim()) {
+                return { success: false, error: "Please provide a reason for declining this exit request." }
+            }
+            await db.update(programmeGatePasses).set({
+                status: "WAKIL_REJECTED",
+                wakilNotes: data.wakilNotes?.trim() || null,
+                rejectionReason: data.rejectionReason.trim(),
+                rejectedBy: `${actorName} (Wakil)`,
+                rejectedAt: now,
+            }).where(eq(programmeGatePasses.id, data.passId))
+        }
+
+        revalidatePath(`/programmes/${existing.programmeId}/gate-pass`)
+        revalidatePath(`/dashboard/admin/programmes/${existing.programmeId}/gate-pass`)
+        return { success: true }
+    } catch (error: any) {
+        console.error("wakilReviewExitRequest error:", error)
+        return { success: false, error: error.message || "Failed to record Wakil decision" }
+    }
+}
+
+// STAGE 3: Security Unit receives Wakil-approved request and issues official Exit Permit (or declines)
+export async function securityIssueExitPermit(data: {
+    passId: string
+    decision: "ISSUE" | "REJECT"
+    securityOfficerName?: string
+    securityNotes?: string
+    rejectionReason?: string
+    expectedReturnTime?: string
+}) {
+    await ensureGatePassWorkflowColumns()
+    const session = await getServerSession()
+    if (!session?.user?.id) {
+        return { success: false, error: "Unauthorized. Please sign in as a Security Unit officer." }
+    }
+
+    try {
+        const [existing] = await db.select()
+            .from(programmeGatePasses)
+            .where(eq(programmeGatePasses.id, data.passId))
+            .limit(1)
+
+        if (!existing) return { success: false, error: "Exit request not found" }
+        if (existing.status !== "WAKIL_APPROVED") {
+            return {
+                success: false,
+                error: "Security Unit can only issue an exit permit after Local Government Wakil approval."
+            }
+        }
+
+        const officerName = data.securityOfficerName?.trim() || session.user.name || "Camp Security Unit"
+        const now = new Date()
+
+        if (data.decision === "REJECT") {
+            if (!data.rejectionReason?.trim()) {
+                return { success: false, error: "Please provide a security reason for holding/declining the permit." }
+            }
+            await db.update(programmeGatePasses).set({
+                status: "SECURITY_REJECTED",
+                securityNotes: data.securityNotes?.trim() || null,
+                rejectionReason: data.rejectionReason.trim(),
+                rejectedBy: `${officerName} (Security Unit)`,
+                rejectedAt: now,
+            }).where(eq(programmeGatePasses.id, data.passId))
+
+            revalidatePath(`/programmes/${existing.programmeId}/gate-pass`)
+            revalidatePath(`/dashboard/admin/programmes/${existing.programmeId}/gate-pass`)
+            return { success: true }
+        }
+
+        // Generate sequential official Exit Permit number for this programme
+        const issuedRows = await db.select({ count: sql<number>`count(*)` })
+            .from(programmeGatePasses)
+            .where(and(
+                eq(programmeGatePasses.programmeId, existing.programmeId),
+                sql`${programmeGatePasses.permitNumber} IS NOT NULL`
+            ))
+        const seq = Number(issuedRows[0]?.count || 0) + 1
+        const year = now.getFullYear()
+        const permitNumber = `EP-${year}-${String(seq).padStart(4, "0")}`
+        const nextStatus = existing.exitType === "FINAL_EXIT" ? "EXITED_FINAL" : "ACTIVE"
+
+        await db.update(programmeGatePasses).set({
+            status: nextStatus,
+            permitNumber,
+            passNumber: permitNumber,
+            permitIssuedBy: officerName,
+            permitIssuedByUserId: session.user.id,
+            permitIssuedAt: now,
+            securityOfficerExit: officerName,
+            exitTime: now,
+            ...(data.expectedReturnTime ? { expectedReturnTime: new Date(data.expectedReturnTime) } : {}),
+            securityNotes: data.securityNotes?.trim() || null,
+        }).where(eq(programmeGatePasses.id, data.passId))
+
+        revalidatePath(`/programmes/${existing.programmeId}/gate-pass`)
+        revalidatePath(`/programmes/${existing.programmeId}/gate-pass/permit/${existing.id}`)
+        revalidatePath(`/dashboard/admin/programmes/${existing.programmeId}/gate-pass`)
+        return { success: true, permitNumber, status: nextStatus }
+    } catch (error: any) {
+        console.error("securityIssueExitPermit error:", error)
+        return { success: false, error: error.message || "Failed to issue exit permit" }
+    }
+}
+
+// Direct Security Desk issuance (for emergency / verified walk-in with recorded Wakil endorsement)
 export async function createProgrammeGatePass(data: {
     programmeId: string
     registrationId?: string
     delegateName: string
     phoneNumber: string
+    state?: string
+    localGovernment?: string
+    branch?: string
+    exitType?: "TEMPORARY" | "FINAL_EXIT"
+    wakilApprovedBy?: string
     reason: string
     destination: string
-    expectedReturnTime: string // ISO string or parsable date string
+    expectedReturnTime?: string // ISO string or parsable date string
     notes?: string
 }) {
+    await ensureGatePassWorkflowColumns()
     const session = await getServerSession()
-    if (!data.programmeId || !data.delegateName || !data.phoneNumber || !data.destination || !data.expectedReturnTime) {
+    if (!data.programmeId || !data.delegateName || !data.phoneNumber || !data.destination) {
         return { success: false, error: "Please fill out all required fields" }
+    }
+
+    const exitType = data.exitType === "FINAL_EXIT" ? "FINAL_EXIT" : "TEMPORARY"
+    if (exitType === "TEMPORARY" && !data.expectedReturnTime) {
+        return { success: false, error: "Expected return time is required for a temporary exit" }
     }
 
     try {
         const id = uuidv4()
+        const now = new Date()
         const count = await db.select({ count: sql<number>`count(*)` })
             .from(programmeGatePasses)
-            .where(eq(programmeGatePasses.programmeId, data.programmeId))
-        const passNum = `GP-${String(Number(count[0]?.count || 0) + 1).padStart(4, '0')}`
+            .where(and(
+                eq(programmeGatePasses.programmeId, data.programmeId),
+                sql`${programmeGatePasses.permitNumber} IS NOT NULL`
+            ))
+        const seq = Number(count[0]?.count || 0) + 1
+        const permitNum = `EP-${now.getFullYear()}-${String(seq).padStart(4, "0")}`
+        const requestCode = generateShortCode("EXIT")
+        const officerName = session?.user?.name || "Main Gate Security"
+        const wakilName = data.wakilApprovedBy?.trim() || "Verified LG Wakil (Walk-in)"
+        const nextStatus = exitType === "FINAL_EXIT" ? "EXITED_FINAL" : "ACTIVE"
 
         await db.insert(programmeGatePasses).values({
             id,
             programmeId: data.programmeId,
             registrationId: data.registrationId || null,
+            requestCode,
             delegateName: data.delegateName.trim(),
             phoneNumber: data.phoneNumber.trim(),
-            passNumber: passNum,
+            state: data.state?.trim() || null,
+            localGovernment: data.localGovernment?.trim() || null,
+            branch: data.branch?.trim() || null,
+            exitType,
+            passNumber: permitNum,
+            permitNumber: permitNum,
             reason: data.reason.trim(),
             destination: data.destination.trim(),
-            expectedReturnTime: new Date(data.expectedReturnTime),
-            status: "ACTIVE",
-            approvedBy: session?.user?.name || "Camp Marshal",
-            securityOfficerExit: session?.user?.name || "Main Gate Security",
+            requestedExitTime: now,
+            exitTime: now,
+            expectedReturnTime: exitType === "TEMPORARY" && data.expectedReturnTime ? new Date(data.expectedReturnTime) : null,
+            status: nextStatus,
+            wakilApprovedBy: wakilName,
+            wakilApprovedAt: now,
+            permitIssuedBy: officerName,
+            permitIssuedByUserId: session?.user?.id || null,
+            permitIssuedAt: now,
+            approvedBy: wakilName,
+            securityOfficerExit: officerName,
             notes: data.notes?.trim() || null,
         })
 
+        revalidatePath(`/programmes/${data.programmeId}/gate-pass`)
         revalidatePath(`/dashboard/admin/programmes/${data.programmeId}/gate-pass`)
-        return { success: true, id, passNumber: passNum }
+        return { success: true, id, passNumber: permitNum, permitNumber: permitNum }
     } catch (error: any) {
         console.error("Create gate pass error:", error)
-        return { success: false, error: error.message || "Failed to issue gate pass" }
+        return { success: false, error: error.message || "Failed to issue exit permit" }
     }
 }
 
 export async function recordGatePassReturn(passId: string, returnNotes?: string) {
+    await ensureGatePassWorkflowColumns()
     const session = await getServerSession()
     try {
         const [existing] = await db.select().from(programmeGatePasses).where(eq(programmeGatePasses.id, passId)).limit(1)
-        if (!existing) return { success: false, error: "Gate pass not found" }
+        if (!existing) return { success: false, error: "Exit permit not found" }
 
         const now = new Date()
-        const isOverdue = existing.expectedReturnTime && now > new Date(existing.expectedReturnTime)
+        const isOverdue = Boolean(existing.expectedReturnTime && now > new Date(existing.expectedReturnTime))
 
         await db.update(programmeGatePasses).set({
             status: isOverdue ? "RETURNED_LATE" : "RETURNED",
@@ -811,6 +1247,7 @@ export async function recordGatePassReturn(passId: string, returnNotes?: string)
             notes: returnNotes ? `${existing.notes ? existing.notes + " | " : ""}${returnNotes}` : existing.notes,
         }).where(eq(programmeGatePasses.id, passId))
 
+        revalidatePath(`/programmes/${existing.programmeId}/gate-pass`)
         revalidatePath(`/dashboard/admin/programmes/${existing.programmeId}/gate-pass`)
         return { success: true, isOverdue }
     } catch (error: any) {
@@ -820,18 +1257,141 @@ export async function recordGatePassReturn(passId: string, returnNotes?: string)
 }
 
 export async function cancelProgrammeGatePass(passId: string) {
+    await ensureGatePassWorkflowColumns()
     try {
         const [existing] = await db.select().from(programmeGatePasses).where(eq(programmeGatePasses.id, passId)).limit(1)
-        if (!existing) return { success: false, error: "Gate pass not found" }
+        if (!existing) return { success: false, error: "Exit permit not found" }
 
         await db.update(programmeGatePasses).set({
             status: "CANCELLED"
         }).where(eq(programmeGatePasses.id, passId))
 
+        revalidatePath(`/programmes/${existing.programmeId}/gate-pass`)
         revalidatePath(`/dashboard/admin/programmes/${existing.programmeId}/gate-pass`)
         return { success: true }
     } catch (error: any) {
         return { success: false, error: error.message }
+    }
+}
+
+// DAILY EXIT PERMIT REPORT GENERATOR
+function toDateKey(dt: Date | string | null | undefined): string {
+    if (!dt) return ""
+    const d = new Date(dt)
+    if (Number.isNaN(d.getTime())) return ""
+    const y = d.getFullYear()
+    const m = String(d.getMonth() + 1).padStart(2, "0")
+    const day = String(d.getDate()).padStart(2, "0")
+    return `${y}-${m}-${day}`
+}
+
+export async function getDailyExitPermitReport(programmeId: string, reportDate?: string) {
+    try {
+        await ensureGatePassWorkflowColumns()
+        const [prog] = await db.select({
+            id: programmes.id,
+            title: programmes.title,
+            venue: programmes.venue,
+            startDate: programmes.startDate,
+            endDate: programmes.endDate,
+        })
+            .from(programmes)
+            .where(eq(programmes.id, programmeId))
+            .limit(1)
+
+        const allPasses = await db.select()
+            .from(programmeGatePasses)
+            .where(eq(programmeGatePasses.programmeId, programmeId))
+            .orderBy(desc(programmeGatePasses.createdAt))
+
+        const now = new Date()
+        const targetDate = reportDate && /^\d{4}-\d{2}-\d{2}$/.test(reportDate)
+            ? reportDate
+            : toDateKey(now)
+
+        // Group all records by operational date (permitIssuedAt if issued, else createdAt)
+        const byDateMap = new Map<string, typeof allPasses>()
+        for (const p of allPasses) {
+            const key = toDateKey(p.permitIssuedAt || p.createdAt) || targetDate
+            const arr = byDateMap.get(key) || []
+            arr.push(p)
+            byDateMap.set(key, arr)
+        }
+
+        const buildSummary = (dateKey: string, list: typeof allPasses) => {
+            const issued = list.filter((p) => Boolean(p.permitNumber) || ["ACTIVE", "EXITED_FINAL", "RETURNED", "RETURNED_LATE", "OVERDUE"].includes(p.status || ""))
+            const active = list.filter((p) => p.status === "ACTIVE")
+            const overdue = active.filter((p) => p.expectedReturnTime && new Date(p.expectedReturnTime) < now)
+            const finalExits = list.filter((p) => p.status === "EXITED_FINAL")
+            const returnedOnTime = list.filter((p) => p.status === "RETURNED")
+            const returnedLate = list.filter((p) => p.status === "RETURNED_LATE")
+            const pendingWakil = list.filter((p) => p.status === "PENDING_WAKIL")
+            const awaitingSecurity = list.filter((p) => p.status === "WAKIL_APPROVED")
+            const rejectedOrCancelled = list.filter((p) =>
+                ["WAKIL_REJECTED", "SECURITY_REJECTED", "CANCELLED"].includes(p.status || "")
+            )
+
+            return {
+                date: dateKey,
+                totalRequests: list.length,
+                pendingWakil: pendingWakil.length,
+                awaitingSecurity: awaitingSecurity.length,
+                permitsIssued: issued.length,
+                temporaryExits: issued.filter((p) => (p.exitType || "TEMPORARY") === "TEMPORARY").length,
+                finalExits: finalExits.length,
+                currentlyOutside: active.length,
+                overdue: overdue.length,
+                returnedOnTime: returnedOnTime.length,
+                returnedLate: returnedLate.length,
+                rejectedOrCancelled: rejectedOrCancelled.length,
+            }
+        }
+
+        const dailySummaries = Array.from(byDateMap.entries())
+            .map(([dateKey, list]) => buildSummary(dateKey, list))
+            .sort((a, b) => b.date.localeCompare(a.date))
+
+        const dayRecords = byDateMap.get(targetDate) || []
+        const selectedSummary = buildSummary(targetDate, dayRecords)
+
+        // LGA breakdown for the selected day
+        const lgaMap = new Map<string, { lga: string; total: number; issued: number; outside: number; returned: number; finalExit: number }>()
+        for (const p of dayRecords) {
+            const lga = p.localGovernment?.trim() || "Unspecified LGA"
+            const cur = lgaMap.get(lga) || { lga, total: 0, issued: 0, outside: 0, returned: 0, finalExit: 0 }
+            cur.total += 1
+            if (p.permitNumber || ["ACTIVE", "EXITED_FINAL", "RETURNED", "RETURNED_LATE"].includes(p.status || "")) cur.issued += 1
+            if (p.status === "ACTIVE") cur.outside += 1
+            if (p.status === "RETURNED" || p.status === "RETURNED_LATE") cur.returned += 1
+            if (p.status === "EXITED_FINAL") cur.finalExit += 1
+            lgaMap.set(lga, cur)
+        }
+
+        // Reason breakdown for the selected day
+        const reasonMap = new Map<string, number>()
+        for (const p of dayRecords) {
+            const r = p.reason || "Other"
+            reasonMap.set(r, (reasonMap.get(r) || 0) + 1)
+        }
+
+        return {
+            success: true,
+            data: {
+                programme: prog || null,
+                reportDate: targetDate,
+                generatedAt: now.toISOString(),
+                summary: selectedSummary,
+                records: dayRecords,
+                lgaBreakdown: Array.from(lgaMap.values()).sort((a, b) => b.total - a.total),
+                reasonBreakdown: Array.from(reasonMap.entries())
+                    .map(([reason, count]) => ({ reason, count }))
+                    .sort((a, b) => b.count - a.count),
+                dailySummaries,
+            },
+        }
+    } catch (error: any) {
+        console.error("getDailyExitPermitReport error:", error)
+        return { success: false, error: error.message || "Failed to generate daily report", data: null }
     }
 }
 
