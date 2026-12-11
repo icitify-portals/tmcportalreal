@@ -48,7 +48,7 @@ export default async function AsISeeItPage({
                         </Button>
                         <Button variant="outline" size="sm" asChild className="border-purple-200 text-purple-800 hover:bg-purple-50">
                             <Link href={`/programmes/${id}/vendors`}>
-                                <Store className="w-4 h-4 mr-1.5" /> Camp Bazaar
+                                <Store className="w-4 h-4 mr-1.5" /> Camp Business
                             </Link>
                         </Button>
                     </div>

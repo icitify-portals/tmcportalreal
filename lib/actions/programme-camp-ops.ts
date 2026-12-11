@@ -21,13 +21,15 @@ import {
     programmeVirtualQuestions,
     programmeMaterials,
     users,
-    programmeRegistrations
+    programmeRegistrations,
+    payments
 } from "@/lib/db/schema"
-import { eq, and, desc, asc, sql } from "drizzle-orm"
+import { eq, and, or, desc, asc, sql } from "drizzle-orm"
 import { getServerSession } from "@/lib/session"
 import { revalidatePath } from "next/cache"
 import { v4 as uuidv4 } from "uuid"
 import { normalizeKpiCriteria, type DepartmentKpiCriterion } from "@/lib/department-kpis"
+import { initializePayment, verifyPayment } from "@/lib/payments"
 
 // ============================================================================
 // 1. FOOD TIMETABLE & MEAL RATINGS
@@ -834,20 +836,570 @@ export async function cancelProgrammeGatePass(passId: string) {
 }
 
 // ============================================================================
-// 6. CAMP VENDOR & BUSINESS REGISTRATION
+// 6. CAMP BUSINESS & VENDOR APPLICATION, REVIEW, PAYMENT & LICENSING WORKFLOW
 // ============================================================================
 
-export async function getProgrammeVendors(programmeId: string) {
+function generateShortCode(prefix: string): string {
+    const year = new Date().getFullYear()
+    const randomPart = uuidv4().replace(/-/g, "").slice(0, 6).toUpperCase()
+    return `${prefix}-${year}-${randomPart}`
+}
+
+let vendorColumnsEnsured: Promise<void> | null = null
+
+async function ensureVendorWorkflowColumns(): Promise<void> {
+    if (vendorColumnsEnsured) return vendorColumnsEnsured
+    vendorColumnsEnsured = (async () => {
+        try {
+            const res: any = await db.execute(sql.raw("SHOW COLUMNS FROM `programme_vendors`"))
+            const rows: any[] = Array.isArray(res?.[0]) ? res[0] : Array.isArray(res) ? res : []
+            const existingCols = new Set(rows.map((r: any) => String(r.Field || r.field || "")))
+
+            const requiredCols: Array<{ name: string; def: string }> = [
+                { name: "applicantUserId", def: "VARCHAR(255) NULL" },
+                { name: "applicationCode", def: "VARCHAR(64) NULL" },
+                { name: "goodsToSell", def: "TEXT NULL" },
+                { name: "spaceType", def: "VARCHAR(100) DEFAULT 'STANDARD_STALL'" },
+                { name: "acceptedTerms", def: "BOOLEAN DEFAULT FALSE" },
+                { name: "acceptedIslamicEtiquette", def: "BOOLEAN DEFAULT FALSE" },
+                { name: "undertakingSignatory", def: "VARCHAR(255) NULL" },
+                { name: "undertakingSignedAt", def: "TIMESTAMP(3) NULL" },
+                { name: "applicationStatus", def: "VARCHAR(50) DEFAULT 'PENDING_REVIEW'" },
+                { name: "assignedOfficerName", def: "VARCHAR(255) NULL" },
+                { name: "reviewedBy", def: "VARCHAR(255) NULL" },
+                { name: "reviewedAt", def: "TIMESTAMP(3) NULL" },
+                { name: "reviewNotes", def: "TEXT NULL" },
+                { name: "rejectionReason", def: "TEXT NULL" },
+                { name: "feeAmount", def: "DECIMAL(10, 2) DEFAULT 0.00" },
+                { name: "paymentReference", def: "VARCHAR(255) NULL" },
+                { name: "paidAt", def: "TIMESTAMP(3) NULL" },
+                { name: "allocationCode", def: "VARCHAR(64) NULL" },
+                { name: "licenceNumber", def: "VARCHAR(64) NULL" },
+                { name: "licenceIssuedAt", def: "TIMESTAMP(3) NULL" },
+                { name: "licenceIssuedBy", def: "VARCHAR(255) NULL" },
+            ]
+
+            const missing = requiredCols.filter((c) => !existingCols.has(c.name))
+            if (missing.length > 0) {
+                const addClauses = missing.map((c) => `ADD COLUMN \`${c.name}\` ${c.def}`).join(", ")
+                await db.execute(sql.raw(`ALTER TABLE \`programme_vendors\` ${addClauses}`))
+                if (missing.some((c) => c.name === "applicationStatus")) {
+                    await db.execute(
+                        sql.raw(
+                            "UPDATE `programme_vendors` SET `applicationStatus` = 'LICENSED' WHERE `applicationStatus` IS NULL OR `applicationStatus` = 'PENDING_REVIEW'"
+                        )
+                    )
+                }
+            }
+        } catch (err) {
+            console.error("ensureVendorWorkflowColumns warning:", err)
+            vendorColumnsEnsured = null
+        }
+    })()
+    return vendorColumnsEnsured
+}
+
+export async function getAssignedBusinessOfficer(programmeId: string) {
     try {
+        const depts = await db.select()
+            .from(programmeDepartments)
+            .where(eq(programmeDepartments.programmeId, programmeId))
+
+        const bizDept = depts.find(
+            (d) =>
+                d.code?.toUpperCase() === "BUSINESS" ||
+                d.code?.toUpperCase() === "BAZAAR" ||
+                d.name?.toLowerCase().includes("business") ||
+                d.name?.toLowerCase().includes("bazaar")
+        )
+
+        return {
+            success: true,
+            officer: bizDept
+                ? {
+                      departmentName: bizDept.name,
+                      name: bizDept.leadOfficerName || "Assigned Business Officer",
+                      phone: bizDept.leadOfficerPhone || null,
+                      email: bizDept.leadOfficerEmail || null,
+                  }
+                : {
+                      departmentName: "Business & Commercial Stalls Committee",
+                      name: "Assigned Business Officer",
+                      phone: null,
+                      email: null,
+                  },
+        }
+    } catch (error: any) {
+        return {
+            success: false,
+            officer: {
+                departmentName: "Business & Commercial Stalls Committee",
+                name: "Assigned Business Officer",
+                phone: null,
+                email: null,
+            },
+        }
+    }
+}
+
+export async function getProgrammeVendors(
+    programmeId: string,
+    options?: { onlyLicensed?: boolean }
+) {
+    try {
+        await ensureVendorWorkflowColumns()
         const vendors = await db.select()
             .from(programmeVendors)
             .where(eq(programmeVendors.programmeId, programmeId))
-            .orderBy(asc(programmeVendors.stallNumber), asc(programmeVendors.businessName))
+            .orderBy(desc(programmeVendors.createdAt), asc(programmeVendors.businessName))
 
-        return { success: true, data: vendors }
+        const filtered = options?.onlyLicensed
+            ? vendors.filter(
+                  (v) =>
+                      v.applicationStatus === "LICENSED" ||
+                      (!v.applicationStatus && v.securityClearance === "APPROVED")
+              )
+            : vendors
+
+        return { success: true, data: filtered }
     } catch (error: any) {
         console.error("Error fetching vendors:", error)
         return { success: false, error: error.message, data: [] }
+    }
+}
+
+export async function getProgrammeVendorById(vendorId: string) {
+    try {
+        await ensureVendorWorkflowColumns()
+        const [vendor] = await db.select()
+            .from(programmeVendors)
+            .where(eq(programmeVendors.id, vendorId))
+            .limit(1)
+
+        if (!vendor) return { success: false, error: "Vendor application not found", data: null, programme: null }
+
+        const [prog] = await db.select({
+            id: programmes.id,
+            title: programmes.title,
+            venue: programmes.venue,
+            startDate: programmes.startDate,
+            endDate: programmes.endDate,
+        }).from(programmes).where(eq(programmes.id, vendor.programmeId)).limit(1)
+
+        return { success: true, data: vendor, programme: prog || null }
+    } catch (error: any) {
+        console.error("Error fetching vendor by id:", error)
+        return { success: false, error: error.message, data: null, programme: null }
+    }
+}
+
+export async function lookupVendorApplications(programmeId: string, query?: string) {
+    try {
+        await ensureVendorWorkflowColumns()
+        const session = await getServerSession()
+        const trimmed = query?.trim()
+
+        if (trimmed) {
+            const all = await db.select()
+                .from(programmeVendors)
+                .where(eq(programmeVendors.programmeId, programmeId))
+                .orderBy(desc(programmeVendors.createdAt))
+
+            const q = trimmed.toLowerCase()
+            const matches = all.filter(
+                (v) =>
+                    v.applicationCode?.toLowerCase() === q ||
+                    v.allocationCode?.toLowerCase() === q ||
+                    v.licenceNumber?.toLowerCase() === q ||
+                    v.phoneNumber?.replace(/\s+/g, "").toLowerCase() === q.replace(/\s+/g, "") ||
+                    v.email?.toLowerCase() === q
+            )
+            return { success: true, data: matches }
+        }
+
+        if (session?.user?.id || session?.user?.email) {
+            const conditions = []
+            if (session.user.id) conditions.push(eq(programmeVendors.applicantUserId, session.user.id))
+            if (session.user.email) conditions.push(eq(programmeVendors.email, session.user.email))
+
+            const mine = await db.select()
+                .from(programmeVendors)
+                .where(and(eq(programmeVendors.programmeId, programmeId), or(...conditions)))
+                .orderBy(desc(programmeVendors.createdAt))
+
+            return { success: true, data: mine }
+        }
+
+        return { success: true, data: [] }
+    } catch (error: any) {
+        console.error("Lookup vendor applications error:", error)
+        return { success: false, error: error.message || "Lookup failed", data: [] }
+    }
+}
+
+export async function submitVendorSpaceApplication(data: {
+    programmeId: string
+    businessName: string
+    ownerName: string
+    phoneNumber: string
+    whatsappNumber?: string
+    email: string
+    category: string
+    goodsToSell: string
+    spaceType?: string
+    description?: string
+    acceptedTerms: boolean
+    acceptedIslamicEtiquette: boolean
+    undertakingSignatory: string
+}) {
+    const session = await getServerSession()
+
+    if (
+        !data.programmeId ||
+        !data.businessName?.trim() ||
+        !data.ownerName?.trim() ||
+        !data.phoneNumber?.trim() ||
+        !data.email?.trim() ||
+        !data.category?.trim() ||
+        !data.goodsToSell?.trim()
+    ) {
+        return { success: false, error: "Please complete all required application fields, including the goods/items to be sold." }
+    }
+
+    if (!data.acceptedTerms) {
+        return { success: false, error: "You must accept the TMC Camp Business Terms & Conditions to apply." }
+    }
+
+    if (!data.acceptedIslamicEtiquette) {
+        return { success: false, error: "You must accept the undertaking to abide by Islamic marketing etiquette." }
+    }
+
+    if (!data.undertakingSignatory?.trim()) {
+        return { success: false, error: "Please type your full name to sign the seller undertaking." }
+    }
+
+    try {
+        await ensureVendorWorkflowColumns()
+        const id = uuidv4()
+        const applicationCode = generateShortCode("BIZ")
+        const { officer } = await getAssignedBusinessOfficer(data.programmeId)
+
+        await db.insert(programmeVendors).values({
+            id,
+            programmeId: data.programmeId,
+            applicantUserId: session?.user?.id || null,
+            applicationCode,
+            businessName: data.businessName.trim(),
+            ownerName: data.ownerName.trim(),
+            phoneNumber: data.phoneNumber.trim(),
+            whatsappNumber: data.whatsappNumber?.trim() || data.phoneNumber.trim(),
+            email: data.email.trim().toLowerCase(),
+            category: data.category.toUpperCase(),
+            goodsToSell: data.goodsToSell.trim(),
+            spaceType: data.spaceType?.trim() || "STANDARD_STALL",
+            description: data.description?.trim() || data.goodsToSell.trim(),
+            acceptedTerms: true,
+            acceptedIslamicEtiquette: true,
+            undertakingSignatory: data.undertakingSignatory.trim(),
+            undertakingSignedAt: new Date(),
+            applicationStatus: "PENDING_REVIEW",
+            assignedOfficerName: officer.name,
+            feeAmount: "0.00",
+            feePaid: "0.00",
+            paymentStatus: "PENDING",
+            securityClearance: "PENDING",
+            registeredBy: "Self-Application (Portal)",
+        })
+
+        revalidatePath(`/dashboard/admin/programmes/${data.programmeId}/vendors`)
+        revalidatePath(`/programmes/${data.programmeId}/vendors`)
+        return { success: true, id, applicationCode, assignedOfficerName: officer.name }
+    } catch (error: any) {
+        console.error("Submit vendor application error:", error)
+        return { success: false, error: error.message || "Failed to submit space application" }
+    }
+}
+
+export async function reviewVendorApplication(
+    vendorId: string,
+    data: {
+        decision: "APPROVE" | "REJECT"
+        feeAmount?: string | number
+        rejectionReason?: string
+        reviewNotes?: string
+        assignedOfficerName?: string
+        stallNumber?: string
+    }
+) {
+    const session = await getServerSession()
+    if (!session?.user?.id) return { success: false, error: "Unauthorized" }
+
+    try {
+        await ensureVendorWorkflowColumns()
+        const [existing] = await db.select().from(programmeVendors).where(eq(programmeVendors.id, vendorId)).limit(1)
+        if (!existing) return { success: false, error: "Vendor application not found" }
+
+        const officerName = data.assignedOfficerName?.trim() || session.user.name || existing.assignedOfficerName || "Assigned Business Officer"
+
+        if (data.decision === "REJECT") {
+            if (!data.rejectionReason?.trim()) {
+                return { success: false, error: "Please provide a clear reason for disapproving this application." }
+            }
+
+            await db.update(programmeVendors).set({
+                applicationStatus: "REJECTED",
+                securityClearance: "REJECTED",
+                rejectionReason: data.rejectionReason.trim(),
+                reviewNotes: data.reviewNotes?.trim() || null,
+                reviewedBy: officerName,
+                assignedOfficerName: officerName,
+                reviewedAt: new Date(),
+            }).where(eq(programmeVendors.id, vendorId))
+
+            revalidatePath(`/dashboard/admin/programmes/${existing.programmeId}/vendors`)
+            revalidatePath(`/programmes/${existing.programmeId}/vendors`)
+            return { success: true, applicationStatus: "REJECTED" }
+        }
+
+        // APPROVE: generate allocation code immediately upon approval
+        const feeNum = Math.max(0, Number(data.feeAmount ?? existing.feeAmount ?? 0) || 0)
+        const allocationCode = existing.allocationCode || generateShortCode("ALLOC")
+        const isFree = feeNum <= 0
+
+        await db.update(programmeVendors).set({
+            applicationStatus: isFree ? "PAID_AWAITING_ALLOCATION" : "APPROVED_AWAITING_PAYMENT",
+            securityClearance: "APPROVED",
+            allocationCode,
+            feeAmount: feeNum.toFixed(2),
+            paymentStatus: isFree ? "WAIVED" : existing.paymentStatus === "PAID" ? "PAID" : "PENDING",
+            paidAt: isFree ? new Date() : existing.paidAt,
+            stallNumber: data.stallNumber?.trim() || existing.stallNumber || null,
+            reviewNotes: data.reviewNotes?.trim() || null,
+            rejectionReason: null,
+            reviewedBy: officerName,
+            assignedOfficerName: officerName,
+            reviewedAt: new Date(),
+        }).where(eq(programmeVendors.id, vendorId))
+
+        revalidatePath(`/dashboard/admin/programmes/${existing.programmeId}/vendors`)
+        revalidatePath(`/programmes/${existing.programmeId}/vendors`)
+        return {
+            success: true,
+            allocationCode,
+            applicationStatus: isFree ? "PAID_AWAITING_ALLOCATION" : "APPROVED_AWAITING_PAYMENT",
+        }
+    } catch (error: any) {
+        console.error("Review vendor application error:", error)
+        return { success: false, error: error.message || "Failed to review application" }
+    }
+}
+
+export async function initializeVendorPayment(vendorId: string) {
+    try {
+        await ensureVendorWorkflowColumns()
+        const [vendor] = await db.select().from(programmeVendors).where(eq(programmeVendors.id, vendorId)).limit(1)
+        if (!vendor) return { success: false, error: "Vendor application not found" }
+
+        if (vendor.applicationStatus !== "APPROVED_AWAITING_PAYMENT") {
+            return { success: false, error: "This application is not currently awaiting payment." }
+        }
+
+        if (vendor.paymentStatus === "PAID" || vendor.paymentStatus === "WAIVED") {
+            return { success: false, error: "Payment has already been completed for this application." }
+        }
+
+        const feeAmount = Number(vendor.feeAmount || 0)
+        if (feeAmount <= 0) {
+            await db.update(programmeVendors).set({
+                paymentStatus: "WAIVED",
+                applicationStatus: "PAID_AWAITING_ALLOCATION",
+                paidAt: new Date(),
+            }).where(eq(programmeVendors.id, vendorId))
+
+            revalidatePath(`/dashboard/admin/programmes/${vendor.programmeId}/vendors`)
+            revalidatePath(`/programmes/${vendor.programmeId}/vendors`)
+            return { success: true, free: true }
+        }
+
+        const [prog] = await db.select().from(programmes).where(eq(programmes.id, vendor.programmeId)).limit(1)
+        const baseUrl = process.env.NEXT_PUBLIC_APP_URL || process.env.NEXTAUTH_URL || "http://localhost:3000"
+        const email = vendor.email || "vendor@tmcng.net"
+
+        const res = await initializePayment({
+            email,
+            amount: feeAmount,
+            callbackUrl: `${baseUrl}/programmes/${vendor.programmeId}/vendors?verify_vendor_payment=${vendorId}`,
+            subaccount: (prog as any)?.paystackSubaccountCode || undefined,
+            metadata: {
+                type: "CAMP_VENDOR_FEE",
+                vendorId: vendor.id,
+                programmeId: vendor.programmeId,
+                allocationCode: vendor.allocationCode,
+                businessName: vendor.businessName,
+            },
+        })
+
+        if (!res.success || !res.authorizationUrl) {
+            return { success: false, error: res.error || "Unable to initialize Paystack payment" }
+        }
+
+        await db.update(programmeVendors).set({
+            paymentReference: res.reference,
+        }).where(eq(programmeVendors.id, vendorId))
+
+        return {
+            success: true,
+            authorizationUrl: res.authorizationUrl,
+            reference: res.reference,
+        }
+    } catch (error: any) {
+        console.error("Initialize vendor payment error:", error)
+        return { success: false, error: error.message || "Failed to start payment" }
+    }
+}
+
+export async function verifyVendorPayment(vendorId: string, reference: string) {
+    try {
+        await ensureVendorWorkflowColumns()
+        const [vendor] = await db.select().from(programmeVendors).where(eq(programmeVendors.id, vendorId)).limit(1)
+        if (!vendor) return { success: false, error: "Vendor application not found" }
+
+        if (vendor.paymentStatus === "PAID") {
+            return { success: true, alreadyPaid: true, allocationCode: vendor.allocationCode }
+        }
+
+        const verifyRes = await verifyPayment(reference)
+        if (!verifyRes.success || verifyRes.data?.status !== "success") {
+            return { success: false, error: verifyRes.error || "Payment verification failed" }
+        }
+
+        const paidAmount = Number(verifyRes.data.amount || vendor.feeAmount || 0)
+        const [prog] = await db.select({ organizationId: programmes.organizationId })
+            .from(programmes)
+            .where(eq(programmes.id, vendor.programmeId))
+            .limit(1)
+
+        try {
+            await db.insert(payments).values({
+                id: uuidv4(),
+                userId: vendor.applicantUserId || null,
+                organizationId: prog?.organizationId || null,
+                amount: paidAmount.toFixed(2) as any,
+                currency: "NGN",
+                status: "SUCCESS" as any,
+                paymentType: "EVENT_FEE" as any,
+                paystackRef: reference,
+                description: `Camp Business Space Fee: ${vendor.businessName} (${vendor.allocationCode || vendor.applicationCode || vendor.id})`,
+                paidAt: new Date(),
+                metadata: {
+                    type: "CAMP_VENDOR_FEE",
+                    vendorId: vendor.id,
+                    programmeId: vendor.programmeId,
+                    allocationCode: vendor.allocationCode,
+                },
+            } as any)
+        } catch (payInsertErr) {
+            console.error("Vendor payment record insert warning:", payInsertErr)
+        }
+
+        // Move application to next stage on the desk of the assigned officer
+        await db.update(programmeVendors).set({
+            paymentStatus: "PAID",
+            feePaid: paidAmount.toFixed(2),
+            paymentReference: reference,
+            paidAt: new Date(),
+            applicationStatus: "PAID_AWAITING_ALLOCATION",
+        }).where(eq(programmeVendors.id, vendorId))
+
+        revalidatePath(`/dashboard/admin/programmes/${vendor.programmeId}/vendors`)
+        revalidatePath(`/programmes/${vendor.programmeId}/vendors`)
+        return { success: true, allocationCode: vendor.allocationCode, amountPaid: paidAmount }
+    } catch (error: any) {
+        console.error("Verify vendor payment error:", error)
+        return { success: false, error: error.message || "Failed to verify payment" }
+    }
+}
+
+export async function confirmVendorManualPayment(
+    vendorId: string,
+    data: { feePaid?: string | number; paymentReference?: string; notes?: string }
+) {
+    const session = await getServerSession()
+    if (!session?.user?.id) return { success: false, error: "Unauthorized" }
+
+    try {
+        await ensureVendorWorkflowColumns()
+        const [existing] = await db.select().from(programmeVendors).where(eq(programmeVendors.id, vendorId)).limit(1)
+        if (!existing) return { success: false, error: "Vendor application not found" }
+
+        const amount = Number(data.feePaid ?? existing.feeAmount ?? 0) || 0
+        const allocationCode = existing.allocationCode || generateShortCode("ALLOC")
+
+        await db.update(programmeVendors).set({
+            feePaid: amount.toFixed(2),
+            paymentStatus: "PAID",
+            paymentReference: data.paymentReference?.trim() || `DESK-${Date.now()}`,
+            paidAt: new Date(),
+            allocationCode,
+            applicationStatus: "PAID_AWAITING_ALLOCATION",
+            reviewNotes: data.notes?.trim()
+                ? `${existing.reviewNotes ? existing.reviewNotes + " | " : ""}${data.notes.trim()}`
+                : existing.reviewNotes,
+        }).where(eq(programmeVendors.id, vendorId))
+
+        revalidatePath(`/dashboard/admin/programmes/${existing.programmeId}/vendors`)
+        revalidatePath(`/programmes/${existing.programmeId}/vendors`)
+        return { success: true, allocationCode }
+    } catch (error: any) {
+        console.error("Confirm manual payment error:", error)
+        return { success: false, error: error.message || "Failed to confirm payment" }
+    }
+}
+
+export async function issueVendorLicence(
+    vendorId: string,
+    data: { stallNumber?: string; notes?: string }
+) {
+    const session = await getServerSession()
+    if (!session?.user?.id) return { success: false, error: "Unauthorized" }
+
+    try {
+        await ensureVendorWorkflowColumns()
+        const [existing] = await db.select().from(programmeVendors).where(eq(programmeVendors.id, vendorId)).limit(1)
+        if (!existing) return { success: false, error: "Vendor application not found" }
+
+        if (
+            existing.applicationStatus !== "PAID_AWAITING_ALLOCATION" &&
+            existing.paymentStatus !== "PAID" &&
+            existing.paymentStatus !== "WAIVED"
+        ) {
+            return { success: false, error: "Applicant must complete payment before a Seller Licence can be issued." }
+        }
+
+        const allocationCode = existing.allocationCode || generateShortCode("ALLOC")
+        const licenceNumber = existing.licenceNumber || generateShortCode("TMC-LIC")
+        const stallNumber = data.stallNumber?.trim() || existing.stallNumber || `STALL-${allocationCode.slice(-4)}`
+
+        await db.update(programmeVendors).set({
+            applicationStatus: "LICENSED",
+            securityClearance: "APPROVED",
+            allocationCode,
+            licenceNumber,
+            stallNumber,
+            licenceIssuedAt: new Date(),
+            licenceIssuedBy: session.user.name || existing.assignedOfficerName || "Assigned Business Officer",
+            reviewNotes: data.notes?.trim()
+                ? `${existing.reviewNotes ? existing.reviewNotes + " | " : ""}${data.notes.trim()}`
+                : existing.reviewNotes,
+        }).where(eq(programmeVendors.id, vendorId))
+
+        revalidatePath(`/dashboard/admin/programmes/${existing.programmeId}/vendors`)
+        revalidatePath(`/programmes/${existing.programmeId}/vendors`)
+        revalidatePath(`/programmes/${existing.programmeId}/vendors/licence/${vendorId}`)
+        return { success: true, licenceNumber, allocationCode, stallNumber }
+    } catch (error: any) {
+        console.error("Issue vendor licence error:", error)
+        return { success: false, error: error.message || "Failed to issue seller licence" }
     }
 }
 
@@ -859,8 +1411,11 @@ export async function createProgrammeVendor(data: {
     whatsappNumber?: string
     email?: string
     category: string
+    goodsToSell?: string
+    spaceType?: string
     description?: string
     stallNumber?: string
+    feeAmount?: string
     feePaid?: string
     paymentStatus?: string
     securityClearance?: string
@@ -871,27 +1426,51 @@ export async function createProgrammeVendor(data: {
     }
 
     try {
+        await ensureVendorWorkflowColumns()
         const id = uuidv4()
+        const applicationCode = generateShortCode("BIZ")
+        const allocationCode = generateShortCode("ALLOC")
+        const isPaid = (data.paymentStatus || "PAID") === "PAID" || data.paymentStatus === "WAIVED"
+        const licenceNumber = isPaid ? generateShortCode("TMC-LIC") : null
+        const officerName = session?.user?.name || "Business Committee"
+
         await db.insert(programmeVendors).values({
             id,
             programmeId: data.programmeId,
+            applicationCode,
             businessName: data.businessName.trim(),
             ownerName: data.ownerName.trim(),
             phoneNumber: data.phoneNumber.trim(),
             whatsappNumber: data.whatsappNumber?.trim() || data.phoneNumber.trim(),
             email: data.email?.trim() || null,
             category: data.category.toUpperCase(),
+            goodsToSell: data.goodsToSell?.trim() || data.description?.trim() || null,
+            spaceType: data.spaceType?.trim() || "STANDARD_STALL",
             description: data.description?.trim() || null,
+            acceptedTerms: true,
+            acceptedIslamicEtiquette: true,
+            undertakingSignatory: data.ownerName.trim(),
+            undertakingSignedAt: new Date(),
+            applicationStatus: isPaid ? "LICENSED" : "APPROVED_AWAITING_PAYMENT",
+            assignedOfficerName: officerName,
+            reviewedBy: officerName,
+            reviewedAt: new Date(),
             stallNumber: data.stallNumber?.trim() || null,
+            feeAmount: data.feeAmount || data.feePaid || "0.00",
             feePaid: data.feePaid || "0.00",
-            paymentStatus: data.paymentStatus || "PENDING",
+            paymentStatus: data.paymentStatus || "PAID",
+            paidAt: isPaid ? new Date() : null,
+            allocationCode,
+            licenceNumber,
+            licenceIssuedAt: isPaid ? new Date() : null,
+            licenceIssuedBy: isPaid ? officerName : null,
             securityClearance: data.securityClearance || "APPROVED",
-            registeredBy: session?.user?.name || "Business Committee",
+            registeredBy: officerName,
         })
 
         revalidatePath(`/dashboard/admin/programmes/${data.programmeId}/vendors`)
         revalidatePath(`/programmes/${data.programmeId}/vendors`)
-        return { success: true, id }
+        return { success: true, id, applicationCode, allocationCode, licenceNumber }
     } catch (error: any) {
         console.error("Create vendor error:", error)
         return { success: false, error: error.message || "Failed to register vendor" }
@@ -905,13 +1484,19 @@ export async function updateProgrammeVendor(vendorId: string, data: Partial<{
     whatsappNumber: string
     email: string
     category: string
+    goodsToSell: string
+    spaceType: string
     description: string
     stallNumber: string
+    feeAmount: string
     feePaid: string
     paymentStatus: string
     securityClearance: string
+    assignedOfficerName: string
+    reviewNotes: string
 }>) {
     try {
+        await ensureVendorWorkflowColumns()
         const [existing] = await db.select().from(programmeVendors).where(eq(programmeVendors.id, vendorId)).limit(1)
         if (!existing) return { success: false, error: "Vendor not found" }
 
@@ -922,11 +1507,16 @@ export async function updateProgrammeVendor(vendorId: string, data: Partial<{
         if (data.whatsappNumber !== undefined) updateData.whatsappNumber = data.whatsappNumber.trim()
         if (data.email !== undefined) updateData.email = data.email?.trim() || null
         if (data.category !== undefined) updateData.category = data.category.toUpperCase()
+        if (data.goodsToSell !== undefined) updateData.goodsToSell = data.goodsToSell?.trim() || null
+        if (data.spaceType !== undefined) updateData.spaceType = data.spaceType?.trim() || null
         if (data.description !== undefined) updateData.description = data.description?.trim() || null
         if (data.stallNumber !== undefined) updateData.stallNumber = data.stallNumber?.trim() || null
+        if (data.feeAmount !== undefined) updateData.feeAmount = data.feeAmount
         if (data.feePaid !== undefined) updateData.feePaid = data.feePaid
         if (data.paymentStatus !== undefined) updateData.paymentStatus = data.paymentStatus
         if (data.securityClearance !== undefined) updateData.securityClearance = data.securityClearance
+        if (data.assignedOfficerName !== undefined) updateData.assignedOfficerName = data.assignedOfficerName?.trim() || null
+        if (data.reviewNotes !== undefined) updateData.reviewNotes = data.reviewNotes?.trim() || null
 
         await db.update(programmeVendors).set(updateData).where(eq(programmeVendors.id, vendorId))
 
@@ -966,7 +1556,7 @@ const DEFAULT_DEPARTMENTS = [
     { code: "LOGISTICS", name: "Logistics, Sound & Venue Setup", desc: "Public address systems, power generators, seating, and stage arrangement" },
     { code: "MEDIA_IT", name: "Media, Broadcast & IT Directorate", desc: "Live streaming, photography, projection, and portal operations" },
     { code: "FINANCE", name: "Registration & Finance Desk", desc: "Camp registration verification, collections, and financial clearance" },
-    { code: "BAZAAR", name: "Bazaar & Commercial Stalls Committee", desc: "Camp market organization, vendor stalls, and commercial regulation" },
+    { code: "BAZAAR", name: "Business & Commercial Stalls Committee", desc: "Camp business organization, vendor space applications, licensing, and commercial regulation" },
     { code: "DISCIPLINE", name: "Discipline & Camp Marshals", desc: "Punctuality, dress code adherence, order, and silence during lights-out" },
 ]
 

@@ -165,7 +165,7 @@ export default async function AccessSlipPage({ params }: { params: Promise<{ id:
                             href={`/programmes/${registration.programmeId}/vendors`}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gray-50 hover:bg-purple-50 text-gray-700 hover:text-purple-800 border border-gray-200 text-xs font-bold transition-all shrink-0"
                         >
-                            <Store className="w-3.5 h-3.5 text-purple-600" /> Camp Bazaar
+                            <Store className="w-3.5 h-3.5 text-purple-600" /> Camp Business
                         </Link>
                         <Link 
                             href={`/programmes/${registration.programmeId}/departments/assess?reg=${registration.id}`}

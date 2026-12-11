@@ -582,11 +582,11 @@ Spread the word to friends and family!`
                             waText: `Assalamu alaykum.\n\n📌 *${programme.title}*\n👁️ *\"As I See It\" Observation Box*\nShare your real-time observations, facilities issues, and suggestions directly with the camp leadership:\n${origin}/programmes/${programme.id}/as-i-see-it`
                         },
                         {
-                            title: "Camp Bazaar & Vendor Directory",
+                            title: "Camp Business & Vendor Directory",
                             path: `/programmes/${programme.id}/vendors`,
                             icon: Store,
-                            desc: "Explore camp bookshops, attire vendors, perfumes, herbal products, and food stalls.",
-                            waText: `Assalamu alaykum.\n\n📌 *${programme.title}*\n🏪 *Camp Bazaar & Vendor Directory*\nBrowse official stalls, books, attires, and contact vendors directly on WhatsApp:\n${origin}/programmes/${programme.id}/vendors`
+                            desc: "Apply for camp business space, track approval & licence, and browse authorised vendors.",
+                            waText: `Assalamu alaykum.\n\n📌 *${programme.title}*\n🏪 *Camp Business & Vendor Directory*\nApply for a seller space, check your approval & licence, or browse authorised camp vendors:\n${origin}/programmes/${programme.id}/vendors`
                         },
                         {
                             title: "Departmental KPI Assessment",

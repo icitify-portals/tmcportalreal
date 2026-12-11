@@ -46,7 +46,7 @@ export const CAMP_CHANNELS: ChannelItem[] = [
     { key: "DEPT_LOGISTICS", label: "Logistics, Sound & Power", type: "DEPARTMENT", description: "Generators, PA audio systems, tents, lighting & transport." },
     { key: "DEPT_MEDIA_IT", label: "Media, Stream & IT", type: "DEPARTMENT", description: "Livestreams, camera crew, portal tech desk & social publicity." },
     { key: "DEPT_FINANCE", label: "Finance & Registration", type: "DEPARTMENT", description: "Payment reconciliation, bulk/sponsor codes & registration support." },
-    { key: "DEPT_BAZAAR", label: "Bazaar & Stalls", type: "DEPARTMENT", description: "Market pavilion stands, vendor permits & trade compliance." },
+    { key: "DEPT_BAZAAR", label: "Business & Stalls", type: "DEPARTMENT", description: "Market pavilion stands, vendor licences & trade compliance." },
     { key: "DEPT_DISCIPLINE", label: "Discipline & Marshals", type: "DEPARTMENT", description: "Delegate order, lights-out compliance & programme etiquette." },
 
     // Zones / States

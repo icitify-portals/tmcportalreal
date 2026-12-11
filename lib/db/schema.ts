@@ -1385,21 +1385,42 @@ export const programmeGatePasses = mysqlTable("programme_gate_passes", {
     updatedAt: timestamp("updatedAt", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`).$defaultFn(() => new Date()).$onUpdateFn(() => new Date()),
 });
 
-// Camp Vendor & Business Owner Registration (Bazaar / Market stalls)
+// Camp Vendor & Business Owner Registration (Business / Market stalls & licensing workflow)
 export const programmeVendors = mysqlTable("programme_vendors", {
     id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
     programmeId: varchar("programmeId", { length: 255 }).notNull().references(() => programmes.id, { onDelete: "cascade" }),
+    applicantUserId: varchar("applicantUserId", { length: 255 }),
+    applicationCode: varchar("applicationCode", { length: 64 }),
     businessName: varchar("businessName", { length: 255 }).notNull(),
     ownerName: varchar("ownerName", { length: 255 }).notNull(),
     phoneNumber: varchar("phoneNumber", { length: 50 }).notNull(),
     whatsappNumber: varchar("whatsappNumber", { length: 50 }),
     email: varchar("email", { length: 255 }),
     category: varchar("category", { length: 100 }).notNull(), // 'BOOKS_MEDIA', 'CLOTHING_ATTIRE', 'PERFUMERY_OILS', 'FOOD_BEVERAGES', 'ELECTRONICS', 'HEALTH_HERBAL', 'SERVICES', 'OTHER'
+    goodsToSell: text("goodsToSell"),
+    spaceType: varchar("spaceType", { length: 100 }).default("STANDARD_STALL"),
     description: text("description"),
+    acceptedTerms: boolean("acceptedTerms").default(false),
+    acceptedIslamicEtiquette: boolean("acceptedIslamicEtiquette").default(false),
+    undertakingSignatory: varchar("undertakingSignatory", { length: 255 }),
+    undertakingSignedAt: timestamp("undertakingSignedAt", { mode: "date", fsp: 3 }),
+    applicationStatus: varchar("applicationStatus", { length: 50 }).default("PENDING_REVIEW"), // 'PENDING_REVIEW', 'APPROVED_AWAITING_PAYMENT', 'PAID_AWAITING_ALLOCATION', 'LICENSED', 'REJECTED'
+    assignedOfficerName: varchar("assignedOfficerName", { length: 255 }),
+    reviewedBy: varchar("reviewedBy", { length: 255 }),
+    reviewedAt: timestamp("reviewedAt", { mode: "date", fsp: 3 }),
+    reviewNotes: text("reviewNotes"),
+    rejectionReason: text("rejectionReason"),
     stallNumber: varchar("stallNumber", { length: 50 }), // e.g. "STALL-B04"
+    feeAmount: decimal("feeAmount", { precision: 10, scale: 2 }).default("0.00"),
     feePaid: decimal("feePaid", { precision: 10, scale: 2 }).default("0.00"),
     paymentStatus: varchar("paymentStatus", { length: 50 }).default('PENDING'), // 'PENDING', 'PAID', 'WAIVED'
-    securityClearance: varchar("securityClearance", { length: 50 }).default('APPROVED'), // 'PENDING', 'APPROVED', 'REJECTED'
+    paymentReference: varchar("paymentReference", { length: 255 }),
+    paidAt: timestamp("paidAt", { mode: "date", fsp: 3 }),
+    allocationCode: varchar("allocationCode", { length: 64 }),
+    licenceNumber: varchar("licenceNumber", { length: 64 }),
+    licenceIssuedAt: timestamp("licenceIssuedAt", { mode: "date", fsp: 3 }),
+    licenceIssuedBy: varchar("licenceIssuedBy", { length: 255 }),
+    securityClearance: varchar("securityClearance", { length: 50 }).default('PENDING'), // 'PENDING', 'APPROVED', 'REJECTED'
     registeredBy: varchar("registeredBy", { length: 255 }),
     createdAt: timestamp("createdAt", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`),
     updatedAt: timestamp("updatedAt", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`).$defaultFn(() => new Date()).$onUpdateFn(() => new Date()),

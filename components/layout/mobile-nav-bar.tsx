@@ -46,7 +46,7 @@ export function getRouteLabel(pathname: string): string {
   if (/\/programmes\/[^/]+\/schedule/.test(pathname)) return "Camp Schedule"
   if (/\/programmes\/[^/]+\/meals/.test(pathname)) return "Food Timetable"
   if (/\/programmes\/[^/]+\/as-i-see-it/.test(pathname)) return "As I See It"
-  if (/\/programmes\/[^/]+\/vendors/.test(pathname)) return "Camp Bazaar"
+  if (/\/programmes\/[^/]+\/vendors/.test(pathname)) return "Camp Business"
   if (/\/programmes\/[^/]+\/announcements/.test(pathname)) return "Broadcast Notices"
   if (/\/programmes\/[^/]+\/channels/.test(pathname)) return "Officer Channels"
   if (/\/programmes\/[^/]+\/virtual/.test(pathname)) return "Virtual Hub"

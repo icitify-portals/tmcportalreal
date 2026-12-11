@@ -96,7 +96,7 @@ export function CampOperationsMenu({ programmeId }: { programmeId: string }) {
                 <DropdownMenuSeparator className="my-1" />
 
                 <DropdownMenuLabel className="text-[11px] font-black uppercase tracking-wider text-gray-400 px-2">
-                    Security & Bazaar
+                    Security & Business
                 </DropdownMenuLabel>
 
                 <DropdownMenuItem asChild className="rounded-xl cursor-pointer">
