@@ -27,6 +27,7 @@ import {
 } from "lucide-react"
 import Link from "next/link"
 import { getProgrammeAnnouncements, getProgrammeCampDetails } from "@/lib/actions/programme-camp-ops"
+import { CampZoneSwitcher } from "@/components/programmes/camp-zone-switcher"
 
 const CATEGORIES = [
     { value: "ALL", label: "All Bulletins" },
@@ -47,12 +48,13 @@ export default function DelegateAnnouncementsPage() {
     const [loading, setLoading] = useState(true)
     const [selectedCategory, setSelectedCategory] = useState("ALL")
     const [searchQuery, setSearchQuery] = useState("")
+    const [activeZoneId, setActiveZoneId] = useState<string | null>(null)
 
-    const loadData = async () => {
+    const loadData = async (zoneId: string | null = activeZoneId) => {
         setLoading(true)
         const [prog, annRes] = await Promise.all([
             getProgrammeCampDetails(id),
-            getProgrammeAnnouncements(id),
+            getProgrammeAnnouncements(id, zoneId),
         ])
         setProgramme(prog)
         if (annRes.success) {
@@ -62,8 +64,8 @@ export default function DelegateAnnouncementsPage() {
     }
 
     useEffect(() => {
-        if (id) loadData()
-    }, [id])
+        if (id) loadData(activeZoneId)
+    }, [id, activeZoneId])
 
     const filtered = announcements.filter(a => {
         const matchesCat = selectedCategory === "ALL" || a.category === selectedCategory
@@ -83,6 +85,12 @@ export default function DelegateAnnouncementsPage() {
         <div className="min-h-screen bg-gray-50 flex flex-col">
             <PublicNav />
             <main className="flex-1 max-w-4xl w-full mx-auto p-4 md:p-8 space-y-6">
+                <CampZoneSwitcher
+                    programmeId={id}
+                    mode="delegate"
+                    selectedZoneId={activeZoneId}
+                    onZoneChange={(zId) => setActiveZoneId(zId)}
+                />
                 {/* Top Nav Bar */}
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-200 pb-4">
                     <Link
@@ -108,7 +116,7 @@ export default function DelegateAnnouncementsPage() {
                                 <Eye className="w-3.5 h-3.5 mr-1 text-emerald-600" /> As I See It
                             </Link>
                         </Button>
-                        <Button variant="outline" size="sm" onClick={loadData} className="rounded-xl text-xs h-8">
+                        <Button variant="outline" size="sm" onClick={() => loadData()} className="rounded-xl text-xs h-8">
                             <RefreshCw className="w-3.5 h-3.5 mr-1" /> Refresh
                         </Button>
                     </div>

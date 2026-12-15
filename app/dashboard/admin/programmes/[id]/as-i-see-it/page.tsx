@@ -28,6 +28,7 @@ import {
 import Link from "next/link"
 import { toast } from "sonner"
 import { getCampObservations, updateCampObservationStatus } from "@/lib/actions/programme-camp-ops"
+import { CampZoneSwitcher } from "@/components/programmes/camp-zone-switcher"
 
 export default function AdminCampObservationsPage() {
     const params = useParams()
@@ -35,6 +36,7 @@ export default function AdminCampObservationsPage() {
 
     const [observations, setObservations] = useState<any[]>([])
     const [loading, setLoading] = useState(true)
+    const [activeZoneId, setActiveZoneId] = useState<string | null>(null)
     const [selectedCategory, setSelectedCategory] = useState<string>("ALL")
     const [selectedStatus, setSelectedStatus] = useState<string>("ALL")
 
@@ -45,9 +47,9 @@ export default function AdminCampObservationsPage() {
     const [triageStatus, setTriageStatus] = useState<any>("PENDING")
     const [isSaving, setIsSaving] = useState(false)
 
-    const loadData = async () => {
+    const loadData = async (zoneId: string | null = activeZoneId) => {
         setLoading(true)
-        const res = await getCampObservations(id)
+        const res = await getCampObservations(id, zoneId)
         if (res.success) {
             setObservations(res.data || [])
         }
@@ -55,8 +57,8 @@ export default function AdminCampObservationsPage() {
     }
 
     useEffect(() => {
-        if (id) loadData()
-    }, [id])
+        if (id) loadData(activeZoneId)
+    }, [id, activeZoneId])
 
     const filtered = observations.filter(o => {
         if (selectedCategory !== "ALL" && o.category !== selectedCategory) return false
@@ -133,6 +135,12 @@ export default function AdminCampObservationsPage() {
     return (
         <DashboardLayout>
             <div className="max-w-6xl mx-auto p-4 md:p-6 space-y-6">
+                <CampZoneSwitcher
+                    programmeId={id}
+                    mode="admin"
+                    selectedZoneId={activeZoneId}
+                    onZoneChange={(zId) => setActiveZoneId(zId)}
+                />
                 {/* Header */}
                 <div className="flex flex-wrap items-center justify-between gap-4">
                     <div className="space-y-1">

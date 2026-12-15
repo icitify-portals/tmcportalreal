@@ -33,6 +33,7 @@ import {
     setSessionAsCurrent,
     updateNextActionTicker
 } from "@/lib/actions/programme-camp-ops"
+import { CampZoneSwitcher } from "@/components/programmes/camp-zone-switcher"
 
 export default function AdminProgrammeSchedulePage() {
     const params = useParams()
@@ -41,6 +42,7 @@ export default function AdminProgrammeSchedulePage() {
     const [programme, setProgramme] = useState<any>(null)
     const [schedules, setSchedules] = useState<any[]>([])
     const [loading, setLoading] = useState(true)
+    const [activeZoneId, setActiveZoneId] = useState<string | null>(null)
 
     // Ticker state
     const [ticker, setTicker] = useState("")
@@ -59,9 +61,9 @@ export default function AdminProgrammeSchedulePage() {
     const [category, setCategory] = useState("LECTURE")
     const [description, setDescription] = useState("")
 
-    const loadData = async () => {
+    const loadData = async (zoneId: string | null = activeZoneId) => {
         setLoading(true)
-        const res = await getProgrammeScheduleTimeline(id)
+        const res = await getProgrammeScheduleTimeline(id, zoneId)
         if (res.success && res.programme) {
             setProgramme(res.programme)
             setSchedules(res.schedules || [])
@@ -71,14 +73,14 @@ export default function AdminProgrammeSchedulePage() {
     }
 
     useEffect(() => {
-        if (id) loadData()
-    }, [id])
+        if (id) loadData(activeZoneId)
+    }, [id, activeZoneId])
 
     async function handleSaveTicker(e: React.FormEvent) {
         e.preventDefault()
         setSavingTicker(true)
         try {
-            const res = await updateNextActionTicker(id, ticker)
+            const res = await updateNextActionTicker(id, ticker, activeZoneId)
             if (res.success) {
                 toast.success("Next Line of Action ticker updated and live for all delegates!")
             } else {
@@ -102,6 +104,7 @@ export default function AdminProgrammeSchedulePage() {
         try {
             const res = await createProgrammeScheduleItem({
                 programmeId: id,
+                campZoneId: activeZoneId,
                 dayNumber,
                 date,
                 startTime,
@@ -132,7 +135,7 @@ export default function AdminProgrammeSchedulePage() {
 
     async function handleSetCurrent(scheduleId: string) {
         try {
-            const res = await setSessionAsCurrent(scheduleId, id)
+            const res = await setSessionAsCurrent(scheduleId, id, activeZoneId)
             if (res.success) {
                 toast.success("Session marked as NOW HAPPENING!")
                 loadData()
@@ -172,6 +175,12 @@ export default function AdminProgrammeSchedulePage() {
     return (
         <DashboardLayout>
             <div className="max-w-5xl mx-auto p-4 md:p-6 space-y-6">
+                <CampZoneSwitcher
+                    programmeId={id}
+                    mode="admin"
+                    selectedZoneId={activeZoneId}
+                    onZoneChange={(zId) => setActiveZoneId(zId)}
+                />
                 {/* Header Navigation */}
                 <div className="flex flex-wrap items-center justify-between gap-4">
                     <div className="space-y-1">

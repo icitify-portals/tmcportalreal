@@ -1,4 +1,6 @@
 import { getProgrammeMealSchedules, getProgrammeCampDetails } from "@/lib/actions/programme-camp-ops"
+import { resolveCampZoneParam, getDelegateHomeZone } from "@/lib/actions/programme-camp-zones"
+import { CampZoneSwitcher } from "@/components/programmes/camp-zone-switcher"
 import { notFound } from "next/navigation"
 import { PublicNav } from "@/components/layout/public-nav"
 import { MealsView } from "@/components/programme/meals-view"
@@ -14,15 +16,21 @@ export default async function ProgrammeMealsPage({
     searchParams
 }: {
     params: Promise<{ id: string }>
-    searchParams: Promise<{ reg?: string }>
+    searchParams: Promise<{ reg?: string; zone?: string }>
 }) {
     const { id } = await params
     const sp = await searchParams
     const registrationId = sp?.reg
 
+    const [{ zones, activeZone }, homeRes] = await Promise.all([
+        resolveCampZoneParam(id, sp?.zone),
+        getDelegateHomeZone(id),
+    ])
+    const effectiveZoneId = activeZone?.id || (!sp?.zone ? homeRes.homeZoneId : null) || zones[0]?.id || null
+
     const [prog, mealsRes, session] = await Promise.all([
         getProgrammeCampDetails(id),
-        getProgrammeMealSchedules(id),
+        getProgrammeMealSchedules(id, effectiveZoneId),
         getServerSession()
     ])
 
@@ -56,6 +64,13 @@ export default async function ProgrammeMealsPage({
                 </div>
 
                 {/* Main Meals View */}
+                <CampZoneSwitcher
+                    programmeId={id}
+                    mode="delegate"
+                    initialZones={zones}
+                    homeZoneId={homeRes.homeZoneId}
+                    selectedZoneId={effectiveZoneId}
+                />
                 <MealsView 
                     programmeId={id}
                     programmeTitle={prog.title}

@@ -41,6 +41,7 @@ import {
     confirmVendorManualPayment,
     issueVendorLicence,
 } from "@/lib/actions/programme-camp-ops"
+import { CampZoneSwitcher } from "@/components/programmes/camp-zone-switcher"
 
 const VENDOR_CATEGORIES = [
     { value: "ALL", label: "All Categories" },
@@ -109,17 +110,18 @@ export default function AdminProgrammeVendorsPage() {
     const [licenceModalVendor, setLicenceModalVendor] = useState<any | null>(null)
     const [licenceStallNumber, setLicenceStallNumber] = useState("")
     const [licenceNotes, setLicenceNotes] = useState("")
+    const [activeZoneId, setActiveZoneId] = useState<string | null>(null)
 
     const loadData = useCallback(async () => {
         setLoading(true)
-        const res = await getProgrammeVendors(id)
+        const res = await getProgrammeVendors(id, { campZoneId: activeZoneId })
         if (res.success) {
             setVendors(res.data)
         } else {
             toast.error(res.error || "Failed to load business applications")
         }
         setLoading(false)
-    }, [id])
+    }, [id, activeZoneId])
 
     useEffect(() => {
         if (id) loadData()
@@ -370,6 +372,12 @@ export default function AdminProgrammeVendorsPage() {
     return (
         <DashboardLayout>
             <div className="space-y-6 max-w-7xl mx-auto pb-12">
+                <CampZoneSwitcher
+                    programmeId={id}
+                    mode="admin"
+                    selectedZoneId={activeZoneId}
+                    onZoneChange={(zId) => setActiveZoneId(zId)}
+                />
                 {/* Header */}
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b pb-5">
                     <div className="flex items-center gap-3">

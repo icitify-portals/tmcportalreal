@@ -30,6 +30,7 @@ import {
     saveVirtualConfig,
     answerVirtualQuestion
 } from "@/lib/actions/programme-camp-ops"
+import { CampZoneSwitcher } from "@/components/programmes/camp-zone-switcher"
 
 export default function AdminVirtualControlPage() {
     const params = useParams()
@@ -41,6 +42,7 @@ export default function AdminVirtualControlPage() {
     const [checkins, setCheckins] = useState<any[]>([])
     const [questions, setQuestions] = useState<any[]>([])
     const [searchQuery, setSearchQuery] = useState("")
+    const [activeZoneId, setActiveZoneId] = useState<string | null>(null)
 
     // Config state
     const [streamStatus, setStreamStatus] = useState("LIVE")
@@ -56,9 +58,9 @@ export default function AdminVirtualControlPage() {
     const [replyingId, setReplyingId] = useState<string | null>(null)
     const [answerText, setAnswerText] = useState("")
 
-    const loadData = async () => {
+    const loadData = async (zoneId: string | null = activeZoneId) => {
         setLoading(true)
-        const res = await getVirtualHubData(id)
+        const res = await getVirtualHubData(id, zoneId)
         if (res.success) {
             setProgramme(res.programme)
             setCheckins(res.checkins || [])
@@ -77,14 +79,15 @@ export default function AdminVirtualControlPage() {
     }
 
     useEffect(() => {
-        if (id) loadData()
-    }, [id])
+        if (id) loadData(activeZoneId)
+    }, [id, activeZoneId])
 
     const handleSaveConfig = async (e: React.FormEvent) => {
         e.preventDefault()
         setIsSavingConfig(true)
         const res = await saveVirtualConfig({
             programmeId: id,
+            campZoneId: activeZoneId,
             streamStatus,
             videoStreamUrl,
             audioStreamUrl,
@@ -126,6 +129,12 @@ export default function AdminVirtualControlPage() {
     return (
         <DashboardLayout>
             <div className="space-y-6 max-w-6xl mx-auto pb-12">
+                <CampZoneSwitcher
+                    programmeId={id}
+                    mode="admin"
+                    selectedZoneId={activeZoneId}
+                    onZoneChange={(zId) => setActiveZoneId(zId)}
+                />
                 {/* Header */}
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b pb-5">
                     <div className="flex items-center gap-3">

@@ -24,6 +24,7 @@ import {
 import Link from "next/link"
 import { toast } from "sonner"
 import { getProgrammeDepartments, submitDepartmentAssessment } from "@/lib/actions/programme-camp-ops"
+import { CampZoneSwitcher } from "@/components/programmes/camp-zone-switcher"
 import { normalizeKpiCriteria, type DepartmentKpiCriterion } from "@/lib/department-kpis"
 
 export default function DelegateDepartmentAssessmentPage() {
@@ -35,6 +36,7 @@ export default function DelegateDepartmentAssessmentPage() {
     const [departments, setDepartments] = useState<any[]>([])
     const [loading, setLoading] = useState(true)
     const [selectedDeptId, setSelectedDeptId] = useState("")
+    const [activeZoneId, setActiveZoneId] = useState<string | null>(null)
 
     // Dynamic per-department KPI ratings (1 to 5)
     const [kpiScores, setKpiScores] = useState<Record<string, number>>({})
@@ -58,16 +60,19 @@ export default function DelegateDepartmentAssessmentPage() {
     useEffect(() => {
         const load = async () => {
             setLoading(true)
-            const res = await getProgrammeDepartments(id)
+            const res = await getProgrammeDepartments(id, activeZoneId)
             if (res.success && res.data.length > 0) {
                 setDepartments(res.data)
                 setSelectedDeptId(res.data[0].id)
                 initScoresForDept(res.data[0])
+            } else {
+                setDepartments([])
+                setSelectedDeptId("")
             }
             setLoading(false)
         }
         if (id) load()
-    }, [id])
+    }, [id, activeZoneId])
 
     const handleSelectDepartment = (dept: any) => {
         setSelectedDeptId(dept.id)
@@ -90,6 +95,7 @@ export default function DelegateDepartmentAssessmentPage() {
 
         const res = await submitDepartmentAssessment({
             programmeId: id,
+            campZoneId: activeZoneId,
             departmentId: selectedDeptId,
             registrationId: registrationId || undefined,
             evaluatorName: isAnonymous ? "Anonymous Delegate" : evaluatorName,
@@ -150,6 +156,12 @@ export default function DelegateDepartmentAssessmentPage() {
         <div className="min-h-screen bg-gray-50 flex flex-col">
             <PublicNav />
             <main className="flex-1 max-w-3xl w-full mx-auto p-4 md:p-8 space-y-6">
+                <CampZoneSwitcher
+                    programmeId={id}
+                    mode="delegate"
+                    selectedZoneId={activeZoneId}
+                    onZoneChange={(zId) => setActiveZoneId(zId)}
+                />
                 {/* Navigation Bar */}
                 <div className="flex flex-wrap items-center justify-between gap-4 border-b border-gray-200 pb-4">
                     <Link 

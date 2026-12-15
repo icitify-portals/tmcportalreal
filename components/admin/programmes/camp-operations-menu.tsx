@@ -22,7 +22,9 @@ import {
     Award,
     Megaphone,
     Hash,
-    Tv
+    Tv,
+    MapPin,
+    Radio
 } from "lucide-react"
 import Link from "next/link"
 
@@ -43,6 +45,20 @@ export function CampOperationsMenu({ programmeId }: { programmeId: string }) {
                 <DropdownMenuLabel className="text-[11px] font-black uppercase tracking-wider text-gray-400 px-2">
                     Live Camp Tools
                 </DropdownMenuLabel>
+
+                <DropdownMenuItem asChild className="rounded-xl cursor-pointer">
+                    <Link href={`/dashboard/admin/programmes/${programmeId}/zones`} className="flex items-center gap-2 py-2">
+                        <MapPin className="h-4 w-4 text-emerald-700" />
+                        <span className="font-semibold text-xs">Camp Zones & Officers</span>
+                    </Link>
+                </DropdownMenuItem>
+
+                <DropdownMenuItem asChild className="rounded-xl cursor-pointer">
+                    <Link href={`/programmes/${programmeId}/live-camps`} target="_blank" className="flex items-center gap-2 py-2">
+                        <Radio className="h-4 w-4 text-red-600" />
+                        <span className="font-semibold text-xs">Live Across All Camps</span>
+                    </Link>
+                </DropdownMenuItem>
                 
                 <DropdownMenuItem asChild className="rounded-xl cursor-pointer">
                     <Link href={`/dashboard/admin/programmes/${programmeId}/schedule`} className="flex items-center gap-2 py-2">

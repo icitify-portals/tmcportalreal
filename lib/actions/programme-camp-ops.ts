@@ -20,11 +20,13 @@ import {
     programmeVirtualCheckins,
     programmeVirtualQuestions,
     programmeMaterials,
+    programmeCampZones,
     users,
     programmeRegistrations,
     payments
 } from "@/lib/db/schema"
-import { eq, and, or, desc, asc, sql } from "drizzle-orm"
+import { eq, and, or, isNull, desc, asc, sql } from "drizzle-orm"
+import { checkZoneWritePermission } from "@/lib/actions/programme-camp-zones"
 import { getServerSession } from "@/lib/session"
 import { revalidatePath } from "next/cache"
 import { v4 as uuidv4 } from "uuid"
@@ -35,11 +37,15 @@ import { initializePayment, verifyPayment } from "@/lib/payments"
 // 1. FOOD TIMETABLE & MEAL RATINGS
 // ============================================================================
 
-export async function getProgrammeMealSchedules(programmeId: string) {
+export async function getProgrammeMealSchedules(programmeId: string, campZoneId?: string | null) {
     try {
+        const whereClause = campZoneId
+            ? and(eq(programmeMealSchedules.programmeId, programmeId), eq(programmeMealSchedules.campZoneId, campZoneId))
+            : eq(programmeMealSchedules.programmeId, programmeId)
+
         const meals = await db.select()
             .from(programmeMealSchedules)
-            .where(eq(programmeMealSchedules.programmeId, programmeId))
+            .where(whereClause)
             .orderBy(asc(programmeMealSchedules.dayNumber), asc(programmeMealSchedules.createdAt))
         
         return { success: true, data: meals }
@@ -51,6 +57,7 @@ export async function getProgrammeMealSchedules(programmeId: string) {
 
 export async function createProgrammeMealSchedule(data: {
     programmeId: string
+    campZoneId?: string | null
     dayNumber: number
     date?: string
     mealType: string
@@ -61,12 +68,15 @@ export async function createProgrammeMealSchedule(data: {
 }) {
     const session = await getServerSession()
     if (!session?.user?.id) return { success: false, error: "Unauthorized" }
+    const perm = await checkZoneWritePermission(data.programmeId, data.campZoneId)
+    if (!perm.allowed) return { success: false, error: perm.error || "Forbidden" }
 
     try {
         const id = uuidv4()
         await db.insert(programmeMealSchedules).values({
             id,
             programmeId: data.programmeId,
+            campZoneId: data.campZoneId || null,
             dayNumber: Number(data.dayNumber) || 1,
             date: data.date?.trim() || null,
             mealType: data.mealType.toUpperCase(),
@@ -79,6 +89,7 @@ export async function createProgrammeMealSchedule(data: {
         })
 
         revalidatePath(`/programmes/${data.programmeId}/meals`)
+        revalidatePath(`/programmes/${data.programmeId}/live-camps`)
         revalidatePath(`/dashboard/admin/programmes/${data.programmeId}/meals`)
         return { success: true, id }
     } catch (error: any) {
@@ -214,16 +225,23 @@ export async function submitProgrammeMealRating(data: {
     }
 }
 
-export async function getMealRatingsAnalytics(programmeId: string) {
+export async function getMealRatingsAnalytics(programmeId: string, campZoneId?: string | null) {
     try {
-        const [meals, ratings] = await Promise.all([
+        const mealWhere = campZoneId
+            ? and(eq(programmeMealSchedules.programmeId, programmeId), eq(programmeMealSchedules.campZoneId, campZoneId))
+            : eq(programmeMealSchedules.programmeId, programmeId)
+
+        const [meals, allRatings] = await Promise.all([
             db.select().from(programmeMealSchedules)
-                .where(eq(programmeMealSchedules.programmeId, programmeId))
+                .where(mealWhere)
                 .orderBy(asc(programmeMealSchedules.dayNumber)),
             db.select().from(programmeMealRatings)
                 .where(eq(programmeMealRatings.programmeId, programmeId))
                 .orderBy(desc(programmeMealRatings.createdAt))
         ])
+
+        const mealIdSet = new Set(meals.map(m => m.id))
+        const ratings = campZoneId ? allRatings.filter(r => mealIdSet.has(r.mealScheduleId)) : allRatings
 
         const mealsWithStats = meals.map(meal => {
             const mealRatings = ratings.filter(r => r.mealScheduleId === meal.id)
@@ -268,6 +286,7 @@ export async function getMealRatingsAnalytics(programmeId: string) {
 
 export async function submitCampObservation(data: {
     programmeId: string
+    campZoneId?: string | null
     registrationId?: string
     submitterName?: string
     isAnonymous?: boolean
@@ -292,6 +311,7 @@ export async function submitCampObservation(data: {
         await db.insert(programmeCampObservations).values({
             id,
             programmeId: data.programmeId,
+            campZoneId: data.campZoneId || null,
             registrationId: data.registrationId || null,
             userId: data.isAnonymous ? null : userId,
             submitterName: submitter,
@@ -311,11 +331,15 @@ export async function submitCampObservation(data: {
     }
 }
 
-export async function getCampObservations(programmeId: string) {
+export async function getCampObservations(programmeId: string, campZoneId?: string | null) {
     try {
+        const whereClause = campZoneId
+            ? and(eq(programmeCampObservations.programmeId, programmeId), eq(programmeCampObservations.campZoneId, campZoneId))
+            : eq(programmeCampObservations.programmeId, programmeId)
+
         const observations = await db.select()
             .from(programmeCampObservations)
-            .where(eq(programmeCampObservations.programmeId, programmeId))
+            .where(whereClause)
             .orderBy(desc(programmeCampObservations.createdAt))
 
         return { success: true, data: observations }
@@ -355,7 +379,7 @@ export async function updateCampObservationStatus(id: string, programmeId: strin
 // 3. PROGRAMME SCHEDULE / TIMETABLE & NEXT ACTION TICKER
 // ============================================================================
 
-export async function getProgrammeScheduleTimeline(programmeId: string) {
+export async function getProgrammeScheduleTimeline(programmeId: string, campZoneId?: string | null) {
     try {
         const [prog] = await db.select({
             id: programmes.id,
@@ -366,14 +390,41 @@ export async function getProgrammeScheduleTimeline(programmeId: string) {
             venue: programmes.venue,
         }).from(programmes).where(eq(programmes.id, programmeId)).limit(1)
 
+        let effectiveProg = prog
+        if (campZoneId && prog) {
+            const [zone] = await db
+                .select({
+                    name: programmeCampZones.name,
+                    venueName: programmeCampZones.venueName,
+                    nextActionTicker: programmeCampZones.nextActionTicker,
+                })
+                .from(programmeCampZones)
+                .where(eq(programmeCampZones.id, campZoneId))
+                .limit(1)
+            if (zone) {
+                effectiveProg = {
+                    ...prog,
+                    venue: zone.venueName || prog.venue,
+                    nextActionTicker: zone.nextActionTicker || prog.nextActionTicker,
+                }
+            }
+        }
+
+        const whereClause = campZoneId
+            ? and(
+                eq(programmeSchedules.programmeId, programmeId),
+                or(eq(programmeSchedules.campZoneId, campZoneId), isNull(programmeSchedules.campZoneId))
+            )
+            : eq(programmeSchedules.programmeId, programmeId)
+
         const schedules = await db.select()
             .from(programmeSchedules)
-            .where(eq(programmeSchedules.programmeId, programmeId))
+            .where(whereClause)
             .orderBy(asc(programmeSchedules.dayNumber), asc(programmeSchedules.displayOrder), asc(programmeSchedules.startTime))
 
         return { 
             success: true, 
-            programme: prog, 
+            programme: effectiveProg, 
             schedules 
         }
     } catch (error: any) {
@@ -384,6 +435,7 @@ export async function getProgrammeScheduleTimeline(programmeId: string) {
 
 export async function createProgrammeScheduleItem(data: {
     programmeId: string
+    campZoneId?: string | null
     dayNumber: number
     date?: string
     startTime: string
@@ -397,12 +449,15 @@ export async function createProgrammeScheduleItem(data: {
 }) {
     const session = await getServerSession()
     if (!session?.user?.id) return { success: false, error: "Unauthorized" }
+    const perm = await checkZoneWritePermission(data.programmeId, data.campZoneId)
+    if (!perm.allowed) return { success: false, error: perm.error || "Forbidden" }
 
     try {
         const id = uuidv4()
         await db.insert(programmeSchedules).values({
             id,
             programmeId: data.programmeId,
+            campZoneId: data.campZoneId || null,
             dayNumber: Number(data.dayNumber) || 1,
             date: data.date?.trim() || null,
             startTime: data.startTime.trim(),
@@ -417,6 +472,7 @@ export async function createProgrammeScheduleItem(data: {
         })
 
         revalidatePath(`/programmes/${data.programmeId}/schedule`)
+        revalidatePath(`/programmes/${data.programmeId}/live-camps`)
         revalidatePath(`/dashboard/admin/programmes/${data.programmeId}/schedule`)
         return { success: true, id }
     } catch (error: any) {
@@ -482,20 +538,33 @@ export async function deleteProgrammeScheduleItem(id: string, programmeId: strin
     }
 }
 
-export async function setSessionAsCurrent(scheduleId: string, programmeId: string) {
+export async function setSessionAsCurrent(scheduleId: string, programmeId: string, campZoneId?: string | null) {
     const session = await getServerSession()
     if (!session?.user?.id) return { success: false, error: "Unauthorized" }
 
     try {
-        // Reset all sessions for this programme
-        await db.update(programmeSchedules).set({ isCurrentSession: false })
-            .where(eq(programmeSchedules.programmeId, programmeId))
+        const [target] = await db.select({ campZoneId: programmeSchedules.campZoneId })
+            .from(programmeSchedules)
+            .where(eq(programmeSchedules.id, scheduleId))
+            .limit(1)
+        const scopeZoneId = campZoneId !== undefined ? campZoneId : (target?.campZoneId ?? null)
+
+        const perm = await checkZoneWritePermission(programmeId, scopeZoneId)
+        if (!perm.allowed) return { success: false, error: perm.error || "Forbidden" }
+
+        // Reset sessions only within this zone (or National if null)
+        const resetWhere = scopeZoneId
+            ? and(eq(programmeSchedules.programmeId, programmeId), eq(programmeSchedules.campZoneId, scopeZoneId))
+            : and(eq(programmeSchedules.programmeId, programmeId), isNull(programmeSchedules.campZoneId))
+
+        await db.update(programmeSchedules).set({ isCurrentSession: false }).where(resetWhere)
         
         // Mark this one active
         await db.update(programmeSchedules).set({ isCurrentSession: true, updatedAt: new Date() })
             .where(eq(programmeSchedules.id, scheduleId))
 
         revalidatePath(`/programmes/${programmeId}/schedule`)
+        revalidatePath(`/programmes/${programmeId}/live-camps`)
         revalidatePath(`/dashboard/admin/programmes/${programmeId}/schedule`)
         return { success: true }
     } catch (error: any) {
@@ -504,17 +573,27 @@ export async function setSessionAsCurrent(scheduleId: string, programmeId: strin
     }
 }
 
-export async function updateNextActionTicker(programmeId: string, tickerText: string) {
+export async function updateNextActionTicker(programmeId: string, tickerText: string, campZoneId?: string | null) {
     const session = await getServerSession()
     if (!session?.user?.id) return { success: false, error: "Unauthorized" }
+    const perm = await checkZoneWritePermission(programmeId, campZoneId)
+    if (!perm.allowed) return { success: false, error: perm.error || "Forbidden" }
 
     try {
-        await db.update(programmes).set({
-            nextActionTicker: tickerText.trim() || null,
-        }).where(eq(programmes.id, programmeId))
+        if (campZoneId) {
+            await db.update(programmeCampZones).set({
+                nextActionTicker: tickerText.trim() || null,
+                updatedAt: new Date(),
+            }).where(and(eq(programmeCampZones.id, campZoneId), eq(programmeCampZones.programmeId, programmeId)))
+        } else {
+            await db.update(programmes).set({
+                nextActionTicker: tickerText.trim() || null,
+            }).where(eq(programmes.id, programmeId))
+        }
 
         revalidatePath(`/programmes/${programmeId}/schedule`)
         revalidatePath(`/programmes/${programmeId}/meals`)
+        revalidatePath(`/programmes/${programmeId}/live-camps`)
         revalidatePath(`/programmes/registrations`)
         return { success: true }
     } catch (error: any) {
@@ -544,11 +623,15 @@ export async function getProgrammeCampDetails(programmeId: string) {
 // 4. CAMP VISITOR MANAGEMENT
 // ============================================================================
 
-export async function getProgrammeVisitors(programmeId: string) {
+export async function getProgrammeVisitors(programmeId: string, campZoneId?: string | null) {
     try {
+        const whereClause = campZoneId
+            ? and(eq(programmeVisitors.programmeId, programmeId), eq(programmeVisitors.campZoneId, campZoneId))
+            : eq(programmeVisitors.programmeId, programmeId)
+
         const visitors = await db.select()
             .from(programmeVisitors)
-            .where(eq(programmeVisitors.programmeId, programmeId))
+            .where(whereClause)
             .orderBy(desc(programmeVisitors.createdAt))
 
         return { success: true, data: visitors }
@@ -560,6 +643,7 @@ export async function getProgrammeVisitors(programmeId: string) {
 
 export async function createProgrammeVisitor(data: {
     programmeId: string
+    campZoneId?: string | null
     visitorName: string
     phoneNumber: string
     email?: string
@@ -594,6 +678,7 @@ export async function createProgrammeVisitor(data: {
         const record = {
             id,
             programmeId: data.programmeId,
+            campZoneId: data.campZoneId || null,
             visitorName: data.visitorName.trim(),
             phoneNumber: data.phoneNumber.trim(),
             email: data.email?.trim() || null,
@@ -791,12 +876,16 @@ async function ensureGatePassWorkflowColumns(): Promise<void> {
     return gatePassColumnsEnsured
 }
 
-export async function getProgrammeGatePasses(programmeId: string) {
+export async function getProgrammeGatePasses(programmeId: string, campZoneId?: string | null) {
     try {
         await ensureGatePassWorkflowColumns()
+        const whereClause = campZoneId
+            ? and(eq(programmeGatePasses.programmeId, programmeId), eq(programmeGatePasses.campZoneId, campZoneId))
+            : eq(programmeGatePasses.programmeId, programmeId)
+
         const passes = await db.select()
             .from(programmeGatePasses)
-            .where(eq(programmeGatePasses.programmeId, programmeId))
+            .where(whereClause)
             .orderBy(desc(programmeGatePasses.createdAt))
 
         return { success: true, data: passes }
@@ -912,6 +1001,7 @@ export async function lookupDelegateExitRequests(programmeId: string, query?: st
 // STAGE 1: Delegate initiates a request to leave the camp site
 export async function submitDelegateExitRequest(data: {
     programmeId: string
+    campZoneId?: string | null
     registrationId?: string
     delegateName: string
     phoneNumber: string
@@ -977,6 +1067,7 @@ export async function submitDelegateExitRequest(data: {
         await db.insert(programmeGatePasses).values({
             id,
             programmeId: data.programmeId,
+            campZoneId: data.campZoneId || null,
             registrationId: resolvedRegId,
             requestCode,
             requesterUserId: session?.user?.id || null,
@@ -1152,6 +1243,7 @@ export async function securityIssueExitPermit(data: {
 // Direct Security Desk issuance (for emergency / verified walk-in with recorded Wakil endorsement)
 export async function createProgrammeGatePass(data: {
     programmeId: string
+    campZoneId?: string | null
     registrationId?: string
     delegateName: string
     phoneNumber: string
@@ -1195,6 +1287,7 @@ export async function createProgrammeGatePass(data: {
         await db.insert(programmeGatePasses).values({
             id,
             programmeId: data.programmeId,
+            campZoneId: data.campZoneId || null,
             registrationId: data.registrationId || null,
             requestCode,
             delegateName: data.delegateName.trim(),
@@ -1504,13 +1597,17 @@ export async function getAssignedBusinessOfficer(programmeId: string) {
 
 export async function getProgrammeVendors(
     programmeId: string,
-    options?: { onlyLicensed?: boolean }
+    options?: { onlyLicensed?: boolean; campZoneId?: string | null }
 ) {
     try {
         await ensureVendorWorkflowColumns()
+        const whereClause = options?.campZoneId
+            ? and(eq(programmeVendors.programmeId, programmeId), eq(programmeVendors.campZoneId, options.campZoneId))
+            : eq(programmeVendors.programmeId, programmeId)
+
         const vendors = await db.select()
             .from(programmeVendors)
-            .where(eq(programmeVendors.programmeId, programmeId))
+            .where(whereClause)
             .orderBy(desc(programmeVendors.createdAt), asc(programmeVendors.businessName))
 
         const filtered = options?.onlyLicensed
@@ -1599,6 +1696,7 @@ export async function lookupVendorApplications(programmeId: string, query?: stri
 
 export async function submitVendorSpaceApplication(data: {
     programmeId: string
+    campZoneId?: string | null
     businessName: string
     ownerName: string
     phoneNumber: string
@@ -1647,6 +1745,7 @@ export async function submitVendorSpaceApplication(data: {
         await db.insert(programmeVendors).values({
             id,
             programmeId: data.programmeId,
+            campZoneId: data.campZoneId || null,
             applicantUserId: session?.user?.id || null,
             applicationCode,
             businessName: data.businessName.trim(),
@@ -1965,6 +2064,7 @@ export async function issueVendorLicence(
 
 export async function createProgrammeVendor(data: {
     programmeId: string
+    campZoneId?: string | null
     businessName: string
     ownerName: string
     phoneNumber: string
@@ -1997,6 +2097,7 @@ export async function createProgrammeVendor(data: {
         await db.insert(programmeVendors).values({
             id,
             programmeId: data.programmeId,
+            campZoneId: data.campZoneId || null,
             applicationCode,
             businessName: data.businessName.trim(),
             ownerName: data.ownerName.trim(),
@@ -2120,11 +2221,15 @@ const DEFAULT_DEPARTMENTS = [
     { code: "DISCIPLINE", name: "Discipline & Camp Marshals", desc: "Punctuality, dress code adherence, order, and silence during lights-out" },
 ]
 
-export async function ensureDefaultProgrammeDepartments(programmeId: string) {
+export async function ensureDefaultProgrammeDepartments(programmeId: string, campZoneId?: string | null) {
     try {
+        const whereClause = campZoneId
+            ? and(eq(programmeDepartments.programmeId, programmeId), eq(programmeDepartments.campZoneId, campZoneId))
+            : and(eq(programmeDepartments.programmeId, programmeId), isNull(programmeDepartments.campZoneId))
+
         const existing = await db.select({ id: programmeDepartments.id })
             .from(programmeDepartments)
-            .where(eq(programmeDepartments.programmeId, programmeId))
+            .where(whereClause)
 
         if (existing.length === 0) {
             for (let i = 0; i < DEFAULT_DEPARTMENTS.length; i++) {
@@ -2132,6 +2237,7 @@ export async function ensureDefaultProgrammeDepartments(programmeId: string) {
                 await db.insert(programmeDepartments).values({
                     id: uuidv4(),
                     programmeId,
+                    campZoneId: campZoneId || null,
                     name: dept.name,
                     code: dept.code,
                     description: dept.desc,
@@ -2147,12 +2253,16 @@ export async function ensureDefaultProgrammeDepartments(programmeId: string) {
     }
 }
 
-export async function getProgrammeDepartments(programmeId: string) {
+export async function getProgrammeDepartments(programmeId: string, campZoneId?: string | null) {
     try {
-        await ensureDefaultProgrammeDepartments(programmeId)
+        await ensureDefaultProgrammeDepartments(programmeId, campZoneId)
+        const whereClause = campZoneId
+            ? and(eq(programmeDepartments.programmeId, programmeId), eq(programmeDepartments.campZoneId, campZoneId))
+            : eq(programmeDepartments.programmeId, programmeId)
+
         const depts = await db.select()
             .from(programmeDepartments)
-            .where(eq(programmeDepartments.programmeId, programmeId))
+            .where(whereClause)
             .orderBy(asc(programmeDepartments.displayOrder), asc(programmeDepartments.name))
 
         return { success: true, data: depts }
@@ -2164,6 +2274,7 @@ export async function getProgrammeDepartments(programmeId: string) {
 
 export async function createProgrammeDepartment(data: {
     programmeId: string
+    campZoneId?: string | null
     name: string
     code: string
     description?: string
@@ -2174,6 +2285,8 @@ export async function createProgrammeDepartment(data: {
 }) {
     const session = await getServerSession()
     if (!session?.user?.id) return { success: false, error: "Unauthorized" }
+    const perm = await checkZoneWritePermission(data.programmeId, data.campZoneId)
+    if (!perm.allowed) return { success: false, error: perm.error || "Forbidden" }
 
     try {
         const id = uuidv4()
@@ -2184,6 +2297,7 @@ export async function createProgrammeDepartment(data: {
         await db.insert(programmeDepartments).values({
             id,
             programmeId: data.programmeId,
+            campZoneId: data.campZoneId || null,
             name: data.name.trim(),
             code: data.code.toUpperCase().replace(/\s+/g, '_'),
             description: data.description?.trim() || null,
@@ -2266,6 +2380,7 @@ export async function deleteProgrammeDepartment(departmentId: string, programmeI
 
 export async function submitDepartmentAssessment(data: {
     programmeId: string
+    campZoneId?: string | null
     departmentId: string
     registrationId?: string
     evaluatorName?: string
@@ -2301,6 +2416,7 @@ export async function submitDepartmentAssessment(data: {
         await db.insert(programmeDepartmentAssessments).values({
             id,
             programmeId: data.programmeId,
+            campZoneId: data.campZoneId || null,
             departmentId: data.departmentId,
             registrationId: data.registrationId || null,
             userId: session?.user?.id || null,
@@ -2324,12 +2440,16 @@ export async function submitDepartmentAssessment(data: {
     }
 }
 
-export async function getProgrammeDepartmentKPIOverview(programmeId: string) {
+export async function getProgrammeDepartmentKPIOverview(programmeId: string, campZoneId?: string | null) {
     try {
-        await ensureDefaultProgrammeDepartments(programmeId)
+        await ensureDefaultProgrammeDepartments(programmeId, campZoneId)
+        const deptWhere = campZoneId
+            ? and(eq(programmeDepartments.programmeId, programmeId), eq(programmeDepartments.campZoneId, campZoneId))
+            : eq(programmeDepartments.programmeId, programmeId)
+
         const depts = await db.select()
             .from(programmeDepartments)
-            .where(eq(programmeDepartments.programmeId, programmeId))
+            .where(deptWhere)
             .orderBy(asc(programmeDepartments.displayOrder))
 
         const allAssessments = await db.select()
@@ -2573,11 +2693,18 @@ export async function createDepartmentActivityLog(data: {
 // 8. INFORMATION DISSEMINATION & BROADCAST NOTICEBOARD (ITEM 7)
 // ============================================================================
 
-export async function getProgrammeAnnouncements(programmeId: string) {
+export async function getProgrammeAnnouncements(programmeId: string, campZoneId?: string | null) {
     try {
+        const whereClause = campZoneId
+            ? and(
+                eq(programmeAnnouncements.programmeId, programmeId),
+                or(eq(programmeAnnouncements.campZoneId, campZoneId), isNull(programmeAnnouncements.campZoneId))
+            )
+            : eq(programmeAnnouncements.programmeId, programmeId)
+
         const items = await db.select()
             .from(programmeAnnouncements)
-            .where(eq(programmeAnnouncements.programmeId, programmeId))
+            .where(whereClause)
             .orderBy(desc(programmeAnnouncements.isPinned), desc(programmeAnnouncements.createdAt))
 
         return { success: true, data: items }
@@ -2589,6 +2716,7 @@ export async function getProgrammeAnnouncements(programmeId: string) {
 
 export async function createProgrammeAnnouncement(data: {
     programmeId: string
+    campZoneId?: string | null
     title: string
     content: string
     category?: string
@@ -2600,6 +2728,8 @@ export async function createProgrammeAnnouncement(data: {
 }) {
     const session = await getServerSession()
     if (!session?.user?.id) return { success: false, error: "Unauthorized" }
+    const perm = await checkZoneWritePermission(data.programmeId, data.campZoneId)
+    if (!perm.allowed) return { success: false, error: perm.error || "Forbidden" }
 
     if (!data.programmeId || !data.title.trim() || !data.content.trim()) {
         return { success: false, error: "Title and message content are required" }
@@ -2610,6 +2740,7 @@ export async function createProgrammeAnnouncement(data: {
         await db.insert(programmeAnnouncements).values({
             id,
             programmeId: data.programmeId,
+            campZoneId: data.campZoneId || null,
             title: data.title.trim(),
             content: data.content.trim(),
             category: data.category || "GENERAL",
@@ -2622,12 +2753,20 @@ export async function createProgrammeAnnouncement(data: {
 
         if (data.alsoUpdateTicker) {
             const tickerSnippet = `${data.title.trim()}: ${data.content.trim().slice(0, 180)}`
-            await db.update(programmes).set({
-                nextActionTicker: tickerSnippet,
-            }).where(eq(programmes.id, data.programmeId))
+            if (data.campZoneId) {
+                await db.update(programmeCampZones).set({
+                    nextActionTicker: tickerSnippet,
+                    updatedAt: new Date(),
+                }).where(and(eq(programmeCampZones.id, data.campZoneId), eq(programmeCampZones.programmeId, data.programmeId)))
+            } else {
+                await db.update(programmes).set({
+                    nextActionTicker: tickerSnippet,
+                }).where(eq(programmes.id, data.programmeId))
+            }
         }
 
         revalidatePath(`/programmes/${data.programmeId}/announcements`)
+        revalidatePath(`/programmes/${data.programmeId}/live-camps`)
         revalidatePath(`/dashboard/admin/programmes/${data.programmeId}/announcements`)
         revalidatePath(`/programmes/${data.programmeId}/schedule`)
         revalidatePath(`/programmes/${data.programmeId}/meals`)
@@ -2676,14 +2815,22 @@ export async function deleteProgrammeAnnouncement(id: string) {
 // 9. DEPARTMENTAL & ZONAL OFFICER INTERACTION CHANNELS (ITEM 9)
 // ============================================================================
 
-export async function getProgrammeChannelMessages(programmeId: string, channelKey: string) {
+export async function getProgrammeChannelMessages(programmeId: string, channelKey: string, campZoneId?: string | null) {
     try {
-        const messages = await db.select()
-            .from(programmeChannelMessages)
-            .where(and(
+        const whereClause = campZoneId && channelKey !== "national-command"
+            ? and(
+                eq(programmeChannelMessages.programmeId, programmeId),
+                eq(programmeChannelMessages.channelKey, channelKey),
+                eq(programmeChannelMessages.campZoneId, campZoneId)
+            )
+            : and(
                 eq(programmeChannelMessages.programmeId, programmeId),
                 eq(programmeChannelMessages.channelKey, channelKey)
-            ))
+            )
+
+        const messages = await db.select()
+            .from(programmeChannelMessages)
+            .where(whereClause)
             .orderBy(asc(programmeChannelMessages.createdAt))
 
         return { success: true, data: messages }
@@ -2695,6 +2842,7 @@ export async function getProgrammeChannelMessages(programmeId: string, channelKe
 
 export async function postProgrammeChannelMessage(data: {
     programmeId: string
+    campZoneId?: string | null
     channelType: string
     channelKey: string
     channelLabel: string
@@ -2716,6 +2864,7 @@ export async function postProgrammeChannelMessage(data: {
         await db.insert(programmeChannelMessages).values({
             id,
             programmeId: data.programmeId,
+            campZoneId: data.channelKey === "national-command" ? null : (data.campZoneId || null),
             channelType: data.channelType,
             channelKey: data.channelKey,
             channelLabel: data.channelLabel,
@@ -2754,20 +2903,35 @@ export async function togglePinChannelMessage(id: string, isPinned: boolean) {
 // 10. VIRTUAL PARTICIPANTS HUB (ITEM 10)
 // ============================================================================
 
-export async function getVirtualHubData(programmeId: string) {
+export async function getVirtualHubData(programmeId: string, campZoneId?: string | null) {
     try {
-        const [prog, configRows, checkins, questions, materials] = await Promise.all([
+        const configWhere = campZoneId
+            ? and(eq(programmeVirtualConfigs.programmeId, programmeId), eq(programmeVirtualConfigs.campZoneId, campZoneId))
+            : and(eq(programmeVirtualConfigs.programmeId, programmeId), isNull(programmeVirtualConfigs.campZoneId))
+
+        const checkinWhere = campZoneId
+            ? and(eq(programmeVirtualCheckins.programmeId, programmeId), eq(programmeVirtualCheckins.campZoneId, campZoneId))
+            : eq(programmeVirtualCheckins.programmeId, programmeId)
+
+        const questionWhere = campZoneId
+            ? and(eq(programmeVirtualQuestions.programmeId, programmeId), eq(programmeVirtualQuestions.campZoneId, campZoneId))
+            : eq(programmeVirtualQuestions.programmeId, programmeId)
+
+        const [prog, configRows, fallbackConfigRows, checkins, questions, materials] = await Promise.all([
             getProgrammeCampDetails(programmeId),
-            db.select().from(programmeVirtualConfigs).where(eq(programmeVirtualConfigs.programmeId, programmeId)).limit(1),
-            db.select().from(programmeVirtualCheckins).where(eq(programmeVirtualCheckins.programmeId, programmeId)).orderBy(desc(programmeVirtualCheckins.checkedInAt)),
-            db.select().from(programmeVirtualQuestions).where(eq(programmeVirtualQuestions.programmeId, programmeId)).orderBy(desc(programmeVirtualQuestions.createdAt)),
+            db.select().from(programmeVirtualConfigs).where(configWhere).limit(1),
+            campZoneId
+                ? db.select().from(programmeVirtualConfigs).where(and(eq(programmeVirtualConfigs.programmeId, programmeId), isNull(programmeVirtualConfigs.campZoneId))).limit(1)
+                : Promise.resolve([]),
+            db.select().from(programmeVirtualCheckins).where(checkinWhere).orderBy(desc(programmeVirtualCheckins.checkedInAt)),
+            db.select().from(programmeVirtualQuestions).where(questionWhere).orderBy(desc(programmeVirtualQuestions.createdAt)),
             db.select().from(programmeMaterials).where(eq(programmeMaterials.programmeId, programmeId)).orderBy(desc(programmeMaterials.createdAt)),
         ])
 
         return {
             success: true,
             programme: prog,
-            config: configRows[0] || null,
+            config: configRows[0] || fallbackConfigRows[0] || null,
             checkins,
             questions,
             materials,
@@ -2788,6 +2952,7 @@ export async function getVirtualHubData(programmeId: string) {
 
 export async function saveVirtualConfig(data: {
     programmeId: string
+    campZoneId?: string | null
     streamStatus: string
     videoStreamUrl?: string
     audioStreamUrl?: string
@@ -2798,11 +2963,17 @@ export async function saveVirtualConfig(data: {
 }) {
     const session = await getServerSession()
     if (!session?.user?.id) return { success: false, error: "Unauthorized" }
+    const perm = await checkZoneWritePermission(data.programmeId, data.campZoneId)
+    if (!perm.allowed) return { success: false, error: perm.error || "Forbidden" }
 
     try {
+        const whereClause = data.campZoneId
+            ? and(eq(programmeVirtualConfigs.programmeId, data.programmeId), eq(programmeVirtualConfigs.campZoneId, data.campZoneId))
+            : and(eq(programmeVirtualConfigs.programmeId, data.programmeId), isNull(programmeVirtualConfigs.campZoneId))
+
         const [existing] = await db.select()
             .from(programmeVirtualConfigs)
-            .where(eq(programmeVirtualConfigs.programmeId, data.programmeId))
+            .where(whereClause)
             .limit(1)
 
         if (existing) {
@@ -2819,6 +2990,7 @@ export async function saveVirtualConfig(data: {
             await db.insert(programmeVirtualConfigs).values({
                 id: uuidv4(),
                 programmeId: data.programmeId,
+                campZoneId: data.campZoneId || null,
                 streamStatus: data.streamStatus || "LIVE",
                 videoStreamUrl: data.videoStreamUrl?.trim() || null,
                 audioStreamUrl: data.audioStreamUrl?.trim() || null,
@@ -2830,6 +3002,7 @@ export async function saveVirtualConfig(data: {
         }
 
         revalidatePath(`/programmes/${data.programmeId}/virtual`)
+        revalidatePath(`/programmes/${data.programmeId}/live-camps`)
         revalidatePath(`/dashboard/admin/programmes/${data.programmeId}/virtual`)
         return { success: true }
     } catch (error: any) {
@@ -2840,6 +3013,7 @@ export async function saveVirtualConfig(data: {
 
 export async function submitVirtualCheckin(data: {
     programmeId: string
+    campZoneId?: string | null
     registrationId?: string
     delegateName: string
     emailOrPhone?: string
@@ -2856,6 +3030,7 @@ export async function submitVirtualCheckin(data: {
         await db.insert(programmeVirtualCheckins).values({
             id,
             programmeId: data.programmeId,
+            campZoneId: data.campZoneId || null,
             registrationId: data.registrationId || null,
             delegateName: data.delegateName.trim(),
             emailOrPhone: data.emailOrPhone?.trim() || null,
@@ -2875,6 +3050,7 @@ export async function submitVirtualCheckin(data: {
 
 export async function submitVirtualQuestion(data: {
     programmeId: string
+    campZoneId?: string | null
     sessionTitle?: string
     askerName: string
     stateOrBranch?: string
@@ -2889,6 +3065,7 @@ export async function submitVirtualQuestion(data: {
         await db.insert(programmeVirtualQuestions).values({
             id,
             programmeId: data.programmeId,
+            campZoneId: data.campZoneId || null,
             sessionTitle: data.sessionTitle?.trim() || "Live Session",
             askerName: data.askerName.trim(),
             stateOrBranch: data.stateOrBranch?.trim() || null,

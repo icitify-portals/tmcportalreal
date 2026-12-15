@@ -32,6 +32,7 @@ import {
     createProgrammeMealSchedule,
     deleteProgrammeMealSchedule
 } from "@/lib/actions/programme-camp-ops"
+import { CampZoneSwitcher } from "@/components/programmes/camp-zone-switcher"
 
 export default function AdminProgrammeMealsPage() {
     const params = useParams()
@@ -39,6 +40,7 @@ export default function AdminProgrammeMealsPage() {
 
     const [data, setData] = useState<any>(null)
     const [loading, setLoading] = useState(true)
+    const [activeZoneId, setActiveZoneId] = useState<string | null>(null)
 
     // New Meal Form
     const [showAddForm, setShowAddForm] = useState(false)
@@ -51,9 +53,9 @@ export default function AdminProgrammeMealsPage() {
     const [venue, setVenue] = useState("Main Dining Hall")
     const [description, setDescription] = useState("")
 
-    const loadData = async () => {
+    const loadData = async (zoneId: string | null = activeZoneId) => {
         setLoading(true)
-        const res = await getMealRatingsAnalytics(id)
+        const res = await getMealRatingsAnalytics(id, zoneId)
         if (res.success) {
             setData(res)
         }
@@ -61,8 +63,8 @@ export default function AdminProgrammeMealsPage() {
     }
 
     useEffect(() => {
-        if (id) loadData()
-    }, [id])
+        if (id) loadData(activeZoneId)
+    }, [id, activeZoneId])
 
     async function handleAddMeal(e: React.FormEvent) {
         e.preventDefault()
@@ -75,6 +77,7 @@ export default function AdminProgrammeMealsPage() {
         try {
             const res = await createProgrammeMealSchedule({
                 programmeId: id,
+                campZoneId: activeZoneId,
                 dayNumber,
                 date,
                 mealType,
@@ -128,6 +131,12 @@ export default function AdminProgrammeMealsPage() {
     return (
         <DashboardLayout>
             <div className="max-w-6xl mx-auto p-4 md:p-6 space-y-6">
+                <CampZoneSwitcher
+                    programmeId={id}
+                    mode="admin"
+                    selectedZoneId={activeZoneId}
+                    onZoneChange={(zId) => setActiveZoneId(zId)}
+                />
                 {/* Header Navigation */}
                 <div className="flex flex-wrap items-center justify-between gap-4">
                     <div className="space-y-1">

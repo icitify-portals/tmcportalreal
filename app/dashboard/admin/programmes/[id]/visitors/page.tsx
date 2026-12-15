@@ -39,6 +39,7 @@ import {
     updateVisitorOvernightExemption,
     broadcastVisitorCurfewAnnouncement,
 } from "@/lib/actions/programme-camp-ops"
+import { CampZoneSwitcher } from "@/components/programmes/camp-zone-switcher"
 
 function getDefaultExpectedExitInput(): string {
     const now = new Date()
@@ -82,6 +83,7 @@ export default function AdminProgrammeVisitorsPage() {
 
     const [visitors, setVisitors] = useState<any[]>([])
     const [loading, setLoading] = useState(true)
+    const [activeZoneId, setActiveZoneId] = useState<string | null>(null)
     const [now, setNow] = useState<Date>(() => new Date())
     const [searchQuery, setSearchQuery] = useState("")
     const [statusFilter, setStatusFilter] = useState<
@@ -215,9 +217,9 @@ export default function AdminProgrammeVisitorsPage() {
         return () => clearInterval(timer)
     }, [])
 
-    const loadData = async () => {
+    const loadData = async (zoneId: string | null = activeZoneId) => {
         setLoading(true)
-        const res = await getProgrammeVisitors(id)
+        const res = await getProgrammeVisitors(id, zoneId)
         if (res.success) {
             setVisitors(res.data)
         } else {
@@ -227,8 +229,8 @@ export default function AdminProgrammeVisitorsPage() {
     }
 
     useEffect(() => {
-        if (id) loadData()
-    }, [id])
+        if (id) loadData(activeZoneId)
+    }, [id, activeZoneId])
 
     const closeCreateModal = () => {
         stopCamera()
@@ -405,6 +407,12 @@ export default function AdminProgrammeVisitorsPage() {
     return (
         <DashboardLayout>
             <div className="space-y-6 max-w-7xl mx-auto pb-12 print:hidden">
+                <CampZoneSwitcher
+                    programmeId={id}
+                    mode="admin"
+                    selectedZoneId={activeZoneId}
+                    onZoneChange={(zId) => setActiveZoneId(zId)}
+                />
                 {/* Header */}
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b pb-5">
                     <div className="flex items-center gap-3">

@@ -43,6 +43,7 @@ import {
     updateProgrammeDepartment,
     deleteProgrammeDepartment,
 } from "@/lib/actions/programme-camp-ops"
+import { CampZoneSwitcher } from "@/components/programmes/camp-zone-switcher"
 import {
     DEFAULT_DEPARTMENT_KPIS,
     DEPARTMENT_KPI_PRESETS,
@@ -59,6 +60,7 @@ export default function AdminDepartmentKPIAndNotesPage() {
     const [activityLogs, setActivityLogs] = useState<any[]>([])
     const [loading, setLoading] = useState(true)
     const [searchQuery, setSearchQuery] = useState("")
+    const [activeZoneId, setActiveZoneId] = useState<string | null>(null)
 
     // Committee Review Modal
     const [reviewingItem, setReviewingItem] = useState<any | null>(null)
@@ -190,6 +192,7 @@ export default function AdminDepartmentKPIAndNotesPage() {
             })
             : await createProgrammeDepartment({
                 programmeId: id,
+                campZoneId: activeZoneId,
                 name: deptName,
                 code: finalCode,
                 description: deptDesc,
@@ -221,10 +224,10 @@ export default function AdminDepartmentKPIAndNotesPage() {
         }
     }
 
-    const loadData = async () => {
+    const loadData = async (zoneId: string | null = activeZoneId) => {
         setLoading(true)
         const [overviewRes, logsRes] = await Promise.all([
-            getProgrammeDepartmentKPIOverview(id),
+            getProgrammeDepartmentKPIOverview(id, zoneId),
             getDepartmentActivityLogs(id)
         ])
 
@@ -234,8 +237,8 @@ export default function AdminDepartmentKPIAndNotesPage() {
     }
 
     useEffect(() => {
-        if (id) loadData()
-    }, [id])
+        if (id) loadData(activeZoneId)
+    }, [id, activeZoneId])
 
     const openReviewModal = (item: any) => {
         setReviewingItem(item)
@@ -324,6 +327,12 @@ export default function AdminDepartmentKPIAndNotesPage() {
     return (
         <DashboardLayout>
             <div className="space-y-6 max-w-7xl mx-auto pb-12">
+                <CampZoneSwitcher
+                    programmeId={id}
+                    mode="admin"
+                    selectedZoneId={activeZoneId}
+                    onZoneChange={(zId) => setActiveZoneId(zId)}
+                />
                 {/* Header */}
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b pb-5">
                     <div className="flex items-center gap-3">

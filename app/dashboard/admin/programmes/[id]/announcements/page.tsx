@@ -32,6 +32,7 @@ import {
     deleteProgrammeAnnouncement,
     getProgrammeCampDetails
 } from "@/lib/actions/programme-camp-ops"
+import { CampZoneSwitcher } from "@/components/programmes/camp-zone-switcher"
 
 export default function AdminProgrammeAnnouncementsPage() {
     const params = useParams()
@@ -40,6 +41,7 @@ export default function AdminProgrammeAnnouncementsPage() {
     const [programme, setProgramme] = useState<any>(null)
     const [announcements, setAnnouncements] = useState<any[]>([])
     const [loading, setLoading] = useState(true)
+    const [activeZoneId, setActiveZoneId] = useState<string | null>(null)
 
     // Form state
     const [title, setTitle] = useState("")
@@ -52,11 +54,11 @@ export default function AdminProgrammeAnnouncementsPage() {
     const [alsoUpdateTicker, setAlsoUpdateTicker] = useState(true)
     const [isSubmitting, setIsSubmitting] = useState(false)
 
-    const loadData = async () => {
+    const loadData = async (zoneId: string | null = activeZoneId) => {
         setLoading(true)
         const [prog, res] = await Promise.all([
             getProgrammeCampDetails(id),
-            getProgrammeAnnouncements(id),
+            getProgrammeAnnouncements(id, zoneId),
         ])
         setProgramme(prog)
         if (res.success) setAnnouncements(res.data)
@@ -64,8 +66,8 @@ export default function AdminProgrammeAnnouncementsPage() {
     }
 
     useEffect(() => {
-        if (id) loadData()
-    }, [id])
+        if (id) loadData(activeZoneId)
+    }, [id, activeZoneId])
 
     const handlePublish = async (e: React.FormEvent) => {
         e.preventDefault()
@@ -77,6 +79,7 @@ export default function AdminProgrammeAnnouncementsPage() {
         setIsSubmitting(true)
         const res = await createProgrammeAnnouncement({
             programmeId: id,
+            campZoneId: activeZoneId,
             title,
             content,
             category,
@@ -130,6 +133,12 @@ export default function AdminProgrammeAnnouncementsPage() {
     return (
         <DashboardLayout>
             <div className="space-y-6 max-w-6xl mx-auto pb-12">
+                <CampZoneSwitcher
+                    programmeId={id}
+                    mode="admin"
+                    selectedZoneId={activeZoneId}
+                    onZoneChange={(zId) => setActiveZoneId(zId)}
+                />
                 {/* Header */}
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b pb-5">
                     <div className="flex items-center gap-3">

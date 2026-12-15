@@ -1095,9 +1095,38 @@ export const programmes = mysqlTable("programmes", {
 });
 
 // Programme Registrations
+// Programme Camp Zones (Multi-site Camp Operations, e.g. NITP 1448 4 Zones)
+export const programmeCampZones = mysqlTable("programme_camp_zones", {
+    id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
+    programmeId: varchar("programmeId", { length: 255 }).notNull().references(() => programmes.id, { onDelete: "cascade" }),
+    code: varchar("code", { length: 50 }).notNull(), // e.g. 'SW1', 'SW2', 'SS', 'NORTH'
+    name: varchar("name", { length: 255 }).notNull(), // e.g. 'South West Zone 1'
+    venueName: varchar("venueName", { length: 255 }),
+    address: text("address"),
+    state: varchar("state", { length: 100 }),
+    contactPhone: varchar("contactPhone", { length: 100 }),
+    nextActionTicker: text("nextActionTicker"),
+    assignedStates: json("assignedStates").$type<string[]>(),
+    isActive: boolean("isActive").default(true),
+    sortOrder: int("sortOrder").default(0),
+    createdAt: timestamp("createdAt", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`),
+    updatedAt: timestamp("updatedAt", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`).$defaultFn(() => new Date()).$onUpdateFn(() => new Date()),
+});
+
+export const programmeCampZoneOfficers = mysqlTable("programme_camp_zone_officers", {
+    id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
+    programmeId: varchar("programmeId", { length: 255 }).notNull().references(() => programmes.id, { onDelete: "cascade" }),
+    campZoneId: varchar("campZoneId", { length: 255 }).notNull().references(() => programmeCampZones.id, { onDelete: "cascade" }),
+    userId: varchar("userId", { length: 255 }).notNull().references(() => users.id, { onDelete: "cascade" }),
+    role: varchar("role", { length: 50 }).notNull().default("ZONE_COORDINATOR"), // 'ZONE_COORDINATOR', 'WELFARE', 'SECURITY', 'BUSINESS', 'SUPERVISORY', 'MEDIA', 'CHECKIN'
+    assignedBy: varchar("assignedBy", { length: 255 }).references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("createdAt", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`),
+});
+
 export const programmeRegistrations = mysqlTable("programme_registrations", {
     id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
     programmeId: varchar("programmeId", { length: 255 }).notNull().references(() => programmes.id, { onDelete: "cascade" }),
+    campZoneId: varchar("campZoneId", { length: 255 }).references(() => programmeCampZones.id, { onDelete: "set null" }),
     userId: varchar("userId", { length: 255 }).references(() => users.id, { onDelete: "set null" }), // Can be non-member user
     memberId: varchar("memberId", { length: 255 }).references(() => members.id, { onDelete: "set null" }), // Linked member profile if exists
 
@@ -1266,6 +1295,7 @@ export const programmeFeedbackSubmissions = mysqlTable("programme_feedback_submi
 export const programmeMealSchedules = mysqlTable("programme_meal_schedules", {
     id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
     programmeId: varchar("programmeId", { length: 255 }).notNull().references(() => programmes.id, { onDelete: "cascade" }),
+    campZoneId: varchar("campZoneId", { length: 255 }).references(() => programmeCampZones.id, { onDelete: "set null" }),
     dayNumber: int("dayNumber").notNull().default(1),
     date: varchar("date", { length: 100 }), // e.g. "Thu, Dec 24, 2026"
     mealType: varchar("mealType", { length: 50 }).notNull(), // 'BREAKFAST', 'LUNCH', 'DINNER', 'SAHUR', 'IFTAR'
@@ -1284,6 +1314,7 @@ export const programmeMealRatings = mysqlTable("programme_meal_ratings", {
     id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
     mealScheduleId: varchar("mealScheduleId", { length: 255 }).notNull().references(() => programmeMealSchedules.id, { onDelete: "cascade" }),
     programmeId: varchar("programmeId", { length: 255 }).notNull().references(() => programmes.id, { onDelete: "cascade" }),
+    campZoneId: varchar("campZoneId", { length: 255 }).references(() => programmeCampZones.id, { onDelete: "set null" }),
     registrationId: varchar("registrationId", { length: 255 }),
     userId: varchar("userId", { length: 255 }).references(() => users.id),
     raterName: varchar("raterName", { length: 255 }),
@@ -1300,6 +1331,7 @@ export const programmeMealRatings = mysqlTable("programme_meal_ratings", {
 export const programmeCampObservations = mysqlTable("programme_camp_observations", {
     id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
     programmeId: varchar("programmeId", { length: 255 }).notNull().references(() => programmes.id, { onDelete: "cascade" }),
+    campZoneId: varchar("campZoneId", { length: 255 }).references(() => programmeCampZones.id, { onDelete: "set null" }),
     registrationId: varchar("registrationId", { length: 255 }),
     userId: varchar("userId", { length: 255 }).references(() => users.id),
     submitterName: varchar("submitterName", { length: 255 }),
@@ -1321,6 +1353,7 @@ export const programmeCampObservations = mysqlTable("programme_camp_observations
 export const programmeSchedules = mysqlTable("programme_schedules", {
     id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
     programmeId: varchar("programmeId", { length: 255 }).notNull().references(() => programmes.id, { onDelete: "cascade" }),
+    campZoneId: varchar("campZoneId", { length: 255 }).references(() => programmeCampZones.id, { onDelete: "set null" }),
     dayNumber: int("dayNumber").notNull().default(1),
     date: varchar("date", { length: 100 }), // e.g. "Day 1 - Thu, Dec 24, 2026"
     startTime: varchar("startTime", { length: 50 }).notNull(), // e.g. "09:00 AM"
@@ -1340,6 +1373,7 @@ export const programmeSchedules = mysqlTable("programme_schedules", {
 export const programmeVisitors = mysqlTable("programme_visitors", {
     id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
     programmeId: varchar("programmeId", { length: 255 }).notNull().references(() => programmes.id, { onDelete: "cascade" }),
+    campZoneId: varchar("campZoneId", { length: 255 }).references(() => programmeCampZones.id, { onDelete: "set null" }),
     visitorName: varchar("visitorName", { length: 255 }).notNull(),
     phoneNumber: varchar("phoneNumber", { length: 50 }).notNull(),
     email: varchar("email", { length: 255 }),
@@ -1369,6 +1403,7 @@ export const programmeVisitors = mysqlTable("programme_visitors", {
 export const programmeGatePasses = mysqlTable("programme_gate_passes", {
     id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
     programmeId: varchar("programmeId", { length: 255 }).notNull().references(() => programmes.id, { onDelete: "cascade" }),
+    campZoneId: varchar("campZoneId", { length: 255 }).references(() => programmeCampZones.id, { onDelete: "set null" }),
     registrationId: varchar("registrationId", { length: 255 }),
     requestCode: varchar("requestCode", { length: 64 }), // e.g. "EXIT-2026-A1B2C3"
     requesterUserId: varchar("requesterUserId", { length: 255 }),
@@ -1415,6 +1450,7 @@ export const programmeGatePasses = mysqlTable("programme_gate_passes", {
 export const programmeVendors = mysqlTable("programme_vendors", {
     id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
     programmeId: varchar("programmeId", { length: 255 }).notNull().references(() => programmes.id, { onDelete: "cascade" }),
+    campZoneId: varchar("campZoneId", { length: 255 }).references(() => programmeCampZones.id, { onDelete: "set null" }),
     applicantUserId: varchar("applicantUserId", { length: 255 }),
     applicationCode: varchar("applicationCode", { length: 64 }),
     businessName: varchar("businessName", { length: 255 }).notNull(),
@@ -1456,6 +1492,7 @@ export const programmeVendors = mysqlTable("programme_vendors", {
 export const programmeDepartments = mysqlTable("programme_departments", {
     id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
     programmeId: varchar("programmeId", { length: 255 }).notNull().references(() => programmes.id, { onDelete: "cascade" }),
+    campZoneId: varchar("campZoneId", { length: 255 }).references(() => programmeCampZones.id, { onDelete: "set null" }),
     name: varchar("name", { length: 255 }).notNull(),
     code: varchar("code", { length: 50 }).notNull(), // 'DAWAH', 'WELFARE', 'ACCOMMODATION', 'SECURITY', 'MEDICAL', 'LOGISTICS', 'MEDIA_IT', 'FINANCE', 'BAZAAR', 'DISCIPLINE'
     description: text("description"),
@@ -1473,6 +1510,7 @@ export const programmeDepartments = mysqlTable("programme_departments", {
 export const programmeDepartmentAssessments = mysqlTable("programme_department_assessments", {
     id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
     programmeId: varchar("programmeId", { length: 255 }).notNull().references(() => programmes.id, { onDelete: "cascade" }),
+    campZoneId: varchar("campZoneId", { length: 255 }).references(() => programmeCampZones.id, { onDelete: "set null" }),
     departmentId: varchar("departmentId", { length: 255 }).notNull().references(() => programmeDepartments.id, { onDelete: "cascade" }),
     registrationId: varchar("registrationId", { length: 255 }),
     userId: varchar("userId", { length: 255 }).references(() => users.id),
@@ -1492,6 +1530,7 @@ export const programmeDepartmentAssessments = mysqlTable("programme_department_a
 export const programmeDepartmentReviews = mysqlTable("programme_department_reviews", {
     id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
     programmeId: varchar("programmeId", { length: 255 }).notNull().references(() => programmes.id, { onDelete: "cascade" }),
+    campZoneId: varchar("campZoneId", { length: 255 }).references(() => programmeCampZones.id, { onDelete: "set null" }),
     departmentId: varchar("departmentId", { length: 255 }).notNull().references(() => programmeDepartments.id, { onDelete: "cascade" }),
     reviewingCommitteeName: varchar("reviewingCommitteeName", { length: 255 }).notNull(), // e.g. "Central Working Committee"
     reviewerUserId: varchar("reviewerUserId", { length: 255 }).references(() => users.id),
@@ -1512,6 +1551,7 @@ export const programmeDepartmentReviews = mysqlTable("programme_department_revie
 export const programmeDepartmentActivityLogs = mysqlTable("programme_department_activity_logs", {
     id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
     programmeId: varchar("programmeId", { length: 255 }).notNull().references(() => programmes.id, { onDelete: "cascade" }),
+    campZoneId: varchar("campZoneId", { length: 255 }).references(() => programmeCampZones.id, { onDelete: "set null" }),
     departmentId: varchar("departmentId", { length: 255 }).notNull().references(() => programmeDepartments.id, { onDelete: "cascade" }),
     activityDate: timestamp("activityDate", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`),
     title: varchar("title", { length: 255 }).notNull(),
@@ -1529,6 +1569,7 @@ export const programmeDepartmentActivityLogs = mysqlTable("programme_department_
 export const programmeAnnouncements = mysqlTable("programme_announcements", {
     id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
     programmeId: varchar("programmeId", { length: 255 }).notNull().references(() => programmes.id, { onDelete: "cascade" }),
+    campZoneId: varchar("campZoneId", { length: 255 }).references(() => programmeCampZones.id, { onDelete: "set null" }),
     title: varchar("title", { length: 255 }).notNull(),
     content: text("content").notNull(),
     category: varchar("category", { length: 50 }).default('GENERAL'), // 'GENERAL', 'URGENT_DIRECTIVE', 'PRAYER_SPIRITUAL', 'LOGISTICS_WELFARE', 'LOST_AND_FOUND', 'HEALTH_SAFETY'
@@ -1545,6 +1586,7 @@ export const programmeAnnouncements = mysqlTable("programme_announcements", {
 export const programmeChannelMessages = mysqlTable("programme_channel_messages", {
     id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
     programmeId: varchar("programmeId", { length: 255 }).notNull().references(() => programmes.id, { onDelete: "cascade" }),
+    campZoneId: varchar("campZoneId", { length: 255 }).references(() => programmeCampZones.id, { onDelete: "set null" }),
     channelType: varchar("channelType", { length: 50 }).notNull(), // 'COMMAND', 'DEPARTMENT', 'ZONE'
     channelKey: varchar("channelKey", { length: 100 }).notNull(),
     channelLabel: varchar("channelLabel", { length: 255 }).notNull(),
@@ -1561,6 +1603,7 @@ export const programmeChannelMessages = mysqlTable("programme_channel_messages",
 export const programmeVirtualConfigs = mysqlTable("programme_virtual_configs", {
     id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
     programmeId: varchar("programmeId", { length: 255 }).notNull().references(() => programmes.id, { onDelete: "cascade" }),
+    campZoneId: varchar("campZoneId", { length: 255 }).references(() => programmeCampZones.id, { onDelete: "set null" }),
     streamStatus: varchar("streamStatus", { length: 50 }).default('LIVE'), // 'LIVE', 'STARTING_SOON', 'BREAK', 'OFFLINE'
     videoStreamUrl: varchar("videoStreamUrl", { length: 500 }),
     audioStreamUrl: varchar("audioStreamUrl", { length: 500 }),
@@ -1574,6 +1617,7 @@ export const programmeVirtualConfigs = mysqlTable("programme_virtual_configs", {
 export const programmeVirtualCheckins = mysqlTable("programme_virtual_checkins", {
     id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
     programmeId: varchar("programmeId", { length: 255 }).notNull().references(() => programmes.id, { onDelete: "cascade" }),
+    campZoneId: varchar("campZoneId", { length: 255 }).references(() => programmeCampZones.id, { onDelete: "set null" }),
     registrationId: varchar("registrationId", { length: 255 }),
     delegateName: varchar("delegateName", { length: 255 }).notNull(),
     emailOrPhone: varchar("emailOrPhone", { length: 255 }),
@@ -1586,6 +1630,7 @@ export const programmeVirtualCheckins = mysqlTable("programme_virtual_checkins",
 export const programmeVirtualQuestions = mysqlTable("programme_virtual_questions", {
     id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
     programmeId: varchar("programmeId", { length: 255 }).notNull().references(() => programmes.id, { onDelete: "cascade" }),
+    campZoneId: varchar("campZoneId", { length: 255 }).references(() => programmeCampZones.id, { onDelete: "set null" }),
     sessionTitle: varchar("sessionTitle", { length: 255 }),
     askerName: varchar("askerName", { length: 255 }).notNull(),
     stateOrBranch: varchar("stateOrBranch", { length: 255 }),

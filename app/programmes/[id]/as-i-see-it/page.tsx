@@ -1,4 +1,6 @@
 import { getProgrammeCampDetails } from "@/lib/actions/programme-camp-ops"
+import { resolveCampZoneParam, getDelegateHomeZone } from "@/lib/actions/programme-camp-zones"
+import { CampZoneSwitcher } from "@/components/programmes/camp-zone-switcher"
 import { notFound } from "next/navigation"
 import { PublicNav } from "@/components/layout/public-nav"
 import { AsISeeItForm } from "@/components/programme/as-i-see-it-dialog"
@@ -14,16 +16,19 @@ export default async function AsISeeItPage({
     searchParams
 }: {
     params: Promise<{ id: string }>
-    searchParams: Promise<{ reg?: string }>
+    searchParams: Promise<{ reg?: string; zone?: string }>
 }) {
     const { id } = await params
     const sp = await searchParams
     const registrationId = sp?.reg
 
-    const [prog, session] = await Promise.all([
+    const [prog, session, { zones, activeZone }, homeRes] = await Promise.all([
         getProgrammeCampDetails(id),
-        getServerSession()
+        getServerSession(),
+        resolveCampZoneParam(id, sp?.zone),
+        getDelegateHomeZone(id),
     ])
+    const effectiveZoneId = activeZone?.id || (!sp?.zone ? homeRes.homeZoneId : null) || zones[0]?.id || null
 
     if (!prog) return notFound()
 
@@ -55,9 +60,17 @@ export default async function AsISeeItPage({
                 </div>
 
                 {/* Main Observation Form */}
+                <CampZoneSwitcher
+                    programmeId={id}
+                    mode="delegate"
+                    initialZones={zones}
+                    homeZoneId={homeRes.homeZoneId}
+                    selectedZoneId={effectiveZoneId}
+                />
                 <AsISeeItForm 
                     programmeId={id}
                     programmeTitle={prog.title}
+                    campZoneId={effectiveZoneId}
                     registrationId={registrationId}
                     defaultSubmitterName={session?.user?.name || undefined}
                 />

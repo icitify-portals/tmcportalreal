@@ -1,4 +1,6 @@
 import { getProgrammeScheduleTimeline } from "@/lib/actions/programme-camp-ops"
+import { resolveCampZoneParam, getDelegateHomeZone } from "@/lib/actions/programme-camp-zones"
+import { CampZoneSwitcher } from "@/components/programmes/camp-zone-switcher"
 import { notFound } from "next/navigation"
 import { PublicNav } from "@/components/layout/public-nav"
 import { ScheduleTimeline } from "@/components/programme/schedule-timeline"
@@ -9,12 +11,20 @@ import { Button } from "@/components/ui/button"
 export const dynamic = "force-dynamic"
 
 export default async function ProgrammeSchedulePage({
-    params
+    params,
+    searchParams,
 }: {
     params: Promise<{ id: string }>
+    searchParams: Promise<{ zone?: string }>
 }) {
     const { id } = await params
-    const res = await getProgrammeScheduleTimeline(id)
+    const sp = await searchParams
+    const [{ zones, activeZone }, homeRes] = await Promise.all([
+        resolveCampZoneParam(id, sp?.zone),
+        getDelegateHomeZone(id),
+    ])
+    const effectiveZoneId = activeZone?.id || (!sp?.zone ? homeRes.homeZoneId : null) || zones[0]?.id || null
+    const res = await getProgrammeScheduleTimeline(id, effectiveZoneId)
 
     if (!res.success || !res.programme) {
         return notFound()
@@ -55,6 +65,13 @@ export default async function ProgrammeSchedulePage({
                 </div>
 
                 {/* Programme Header */}
+                <CampZoneSwitcher
+                    programmeId={id}
+                    mode="delegate"
+                    initialZones={zones}
+                    homeZoneId={homeRes.homeZoneId}
+                    selectedZoneId={effectiveZoneId}
+                />
                 <div className="bg-white p-6 rounded-3xl border border-gray-200 shadow-xs space-y-2">
                     <p className="text-xs font-black uppercase tracking-widest text-emerald-700">Official Programme Timetable & Agenda</p>
                     <h1 className="text-2xl md:text-3xl font-black text-gray-900 tracking-tight">{programme.title}</h1>

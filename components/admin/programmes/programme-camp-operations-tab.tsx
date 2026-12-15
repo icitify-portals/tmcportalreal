@@ -5,6 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { 
+    MapPin,
     Calendar, 
     Utensils, 
     Eye, 
@@ -72,6 +73,18 @@ Kindly share with all registered delegates.`
     }
 
     const operationsModules = [
+        {
+            id: "zones",
+            title: "Multi-Zone Camp Sites & Live Pulse",
+            category: "Camp Zones",
+            desc: "Manage camp zones (SW1, SW2, South-South, Northern), assign zonal officers, auto-route delegates, and view Live Across All Camps.",
+            adminPath: `/dashboard/admin/programmes/${programmeId}/zones`,
+            publicPath: `/programmes/${programmeId}/live-camps`,
+            icon: MapPin,
+            color: "emerald",
+            shareable: true,
+            whatsappDesc: "See what is happening live across all NITP camp zones — schedules, meals, broadcasts, and venues.",
+        },
         {
             id: "schedule",
             title: "Live Event Schedule & Ticker",

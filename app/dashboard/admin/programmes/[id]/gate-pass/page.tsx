@@ -42,6 +42,7 @@ import {
     securityIssueExitPermit,
     getDailyExitPermitReport,
 } from "@/lib/actions/programme-camp-ops"
+import { CampZoneSwitcher } from "@/components/programmes/camp-zone-switcher"
 
 type WorkspaceTab = "WAKIL" | "SECURITY" | "REGISTRY" | "REPORTS"
 
@@ -119,17 +120,18 @@ export default function AdminProgrammeGatePassPage() {
     const [reportDate, setReportDate] = useState(todayDateKey())
     const [dailyReport, setDailyReport] = useState<any | null>(null)
     const [loadingReport, setLoadingReport] = useState(false)
+    const [activeZoneId, setActiveZoneId] = useState<string | null>(null)
 
     const loadData = useCallback(async () => {
         setLoading(true)
-        const res = await getProgrammeGatePasses(id)
+        const res = await getProgrammeGatePasses(id, activeZoneId)
         if (res.success) {
             setPasses(res.data)
         } else {
             toast.error(res.error || "Failed to load camp exit records")
         }
         setLoading(false)
-    }, [id])
+    }, [id, activeZoneId])
 
     const loadDailyReport = useCallback(async (dateStr: string) => {
         setLoadingReport(true)
@@ -404,6 +406,12 @@ export default function AdminProgrammeGatePassPage() {
     return (
         <DashboardLayout>
             <div className="space-y-6 max-w-7xl mx-auto pb-12">
+                <CampZoneSwitcher
+                    programmeId={id}
+                    mode="admin"
+                    selectedZoneId={activeZoneId}
+                    onZoneChange={(zId) => setActiveZoneId(zId)}
+                />
                 {/* Header */}
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b pb-5 print:hidden">
                     <div className="flex items-center gap-3">

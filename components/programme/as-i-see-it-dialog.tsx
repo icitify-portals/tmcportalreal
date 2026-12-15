@@ -25,6 +25,7 @@ import { toast } from "sonner"
 interface AsISeeItDialogProps {
     programmeId: string
     programmeTitle: string
+    campZoneId?: string | null
     registrationId?: string
     defaultSubmitterName?: string
 }
@@ -43,6 +44,7 @@ const CATEGORIES = [
 export function AsISeeItForm({
     programmeId,
     programmeTitle,
+    campZoneId,
     registrationId,
     defaultSubmitterName
 }: AsISeeItDialogProps) {
@@ -66,6 +68,7 @@ export function AsISeeItForm({
         try {
             const res = await submitCampObservation({
                 programmeId,
+                campZoneId,
                 registrationId,
                 category,
                 title: title.trim(),
