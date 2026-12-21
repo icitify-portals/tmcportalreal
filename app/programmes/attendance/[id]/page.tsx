@@ -5,6 +5,8 @@ import { CheckCircle2, XCircle, Loader2, ArrowRight, Home } from "lucide-react"
 import Link from "next/link"
 import { Button } from "@/components/ui/button"
 
+export const dynamic = "force-dynamic"
+
 export default async function MemberAttendancePage({ 
     params, 
     searchParams 
@@ -17,9 +19,9 @@ export default async function MemberAttendancePage({
     const session = await getServerSession()
 
     if (!session?.user) {
-        // Redirect to login but keep the attendance URL for after login
-        const callbackUrl = encodeURIComponent(`/programmes/attendance/${id}?token=${token}`)
-        redirect(`/auth/login?callbackUrl=${callbackUrl}`)
+        // Redirect to sign in and preserve the attendance URL for after login
+        const callbackUrl = encodeURIComponent(`/programmes/attendance/${id}${token ? `?token=${token}` : ""}`)
+        redirect(`/auth/signin?callbackUrl=${callbackUrl}`)
     }
 
     if (!token) {
@@ -83,12 +85,14 @@ export default async function MemberAttendancePage({
                             Go to Dashboard
                         </Link>
                     </Button>
-                    <Button asChild className="h-12 text-lg font-bold bg-green-600 hover:bg-green-700 shadow-lg">
-                        <Link href={`/programmes/registrations/${id}/slip`}>
-                            View My Slip
-                            <ArrowRight className="ml-2 h-5 w-5" />
-                        </Link>
-                    </Button>
+                    {'registrationId' in result && result.registrationId && (
+                        <Button asChild className="h-12 text-lg font-bold bg-green-600 hover:bg-green-700 shadow-lg">
+                            <Link href={`/programmes/registrations/${result.registrationId}/slip`}>
+                                View My Slip
+                                <ArrowRight className="ml-2 h-5 w-5" />
+                            </Link>
+                        </Button>
+                    )}
                 </div>
 
                 <p className="text-[10px] text-gray-400 font-medium pt-4 uppercase tracking-[0.2em]">

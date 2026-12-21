@@ -15,7 +15,11 @@ export async function GET(
             id: programmeRegistrations.id,
             status: programmeRegistrations.status,
             checkInTime: programmeRegistrations.checkInTime,
-            meetingUrl: programmes.meetingUrl
+            checkInWaiver: programmeRegistrations.checkInWaiver,
+            meetingUrl: programmes.meetingUrl,
+            startDate: programmes.startDate,
+            endDate: programmes.endDate,
+            attendanceWindow: programmes.attendanceWindow,
         })
         .from(programmeRegistrations)
         .innerJoin(programmes, eq(programmeRegistrations.programmeId, programmes.id))
@@ -25,10 +29,17 @@ export async function GET(
             return NextResponse.json({ error: "Registration not found" }, { status: 404 })
         }
 
-        // 2. Mark as checked in and status = 'ATTENDED' if not already checked in
-        if (!reg.checkInTime) {
+        // 2. Only mark attendance if programme attendance window is open (and registration is paid/waived)
+        const now = new Date()
+        const startTime = new Date(reg.startDate)
+        const windowHours = reg.attendanceWindow ?? 3
+        const allowedStartTime = new Date(startTime.getTime() - (windowHours * 60 * 60 * 1000))
+        const endTime = reg.endDate ? new Date(reg.endDate) : new Date(startTime.getTime() + (24 * 60 * 60 * 1000))
+        const isEligiblePayment = reg.status === 'PAID' || reg.status === 'REGISTERED' || reg.status === 'ATTENDED' || Boolean(reg.checkInWaiver)
+
+        if (!reg.checkInTime && isEligiblePayment && now >= allowedStartTime && now <= endTime) {
             await db.update(programmeRegistrations).set({
-                checkInTime: new Date(),
+                checkInTime: now,
                 status: 'ATTENDED',
                 checkInBy: 'VIRTUAL_SELF'
             }).where(eq(programmeRegistrations.id, registrationId))

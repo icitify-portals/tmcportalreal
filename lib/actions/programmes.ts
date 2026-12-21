@@ -4,6 +4,7 @@ import { db } from "@/lib/db"
 import {
     programmes, programmeRegistrations, programmeReports, programmeMaterials,
     programmeStatusEnum, registrationStatusEnum, programmeEarlyBirdTiers,
+    programmeCampZones,
     bulkRegistrationGroups, programmeSponsorshipPools,
     users, organizations, offices, officials, notifications,
     financeBudgets, financeBudgetItems, meetings, financeTransactions,
@@ -146,7 +147,8 @@ export async function selfRecordAttendance(programmeId: string, token: string) {
         if (!programme) return { success: false, error: "Programme not found" }
 
         // 2. Verify Token (Check Dynamic then Static)
-        let isTokenValid = verifyAttendanceToken(programmeId, token)
+        const isDynamicToken = verifyAttendanceToken(programmeId, token)
+        let isTokenValid = isDynamicToken
         
         if (!isTokenValid && programme.staticAttendanceToken) {
             isTokenValid = token === programme.staticAttendanceToken
@@ -156,12 +158,18 @@ export async function selfRecordAttendance(programmeId: string, token: string) {
             return { success: false, error: "Invalid or expired QR code. Please scan the current code at the venue." }
         }
 
-        // 3. Find registration
+        // 3. Find registration (by userId or email)
+        const userMatchers = [eq(programmeRegistrations.userId, session.user.id)]
+        if (session.user.email) {
+            userMatchers.push(sql`LOWER(TRIM(${programmeRegistrations.email})) = LOWER(TRIM(${session.user.email}))`)
+        }
         const [reg] = await db.select().from(programmeRegistrations)
             .where(and(
                 eq(programmeRegistrations.programmeId, programmeId),
-                eq(programmeRegistrations.userId, session.user.id)
-            )).limit(1)
+                or(...userMatchers)
+            ))
+            .orderBy(desc(programmeRegistrations.registeredAt))
+            .limit(1)
 
         if (!reg) return { success: false, error: "You are not registered for this programme." }
 
@@ -173,33 +181,41 @@ export async function selfRecordAttendance(programmeId: string, token: string) {
         const endTime = programme.endDate ? new Date(programme.endDate) : new Date(startTime.getTime() + (24 * 60 * 60 * 1000))
 
         if (now < allowedStartTime) {
-            return { success: false, error: "Attendance is not yet open for this programme." }
+            return {
+                success: false,
+                registrationId: reg.id,
+                error: `Attendance is not yet open for this programme. Check-in opens on ${startTime.toLocaleDateString()} (${windowHours}h before start).`
+            }
         }
         if (now > endTime) {
-            return { success: false, error: "Attendance for this programme has concluded." }
+            return { success: false, registrationId: reg.id, error: "Attendance for this programme has concluded." }
         }
 
-        // 5. Must be PAID
-        if (reg.status === 'PENDING_PAYMENT') {
-            return { success: false, error: "Payment is required before check-in." }
+        // 5. Must be PAID (or waived)
+        if ((reg.status === 'PENDING_PAYMENT' || reg.status === 'PARTIALLY_PAID') && !reg.checkInWaiver) {
+            return { success: false, registrationId: reg.id, error: "Full payment is required before check-in." }
         }
+
+        const sourceTag = isDynamicToken ? 'SELF_KIOSK' : 'SELF_STATIC'
 
         // 6. Toggle Attendance
         if (!reg.checkInTime) {
             await db.update(programmeRegistrations).set({
                 checkInTime: now,
-                checkInBy: 'SELF_STATIC', // Distinguish static vs dynamic
+                checkInBy: sourceTag,
                 status: 'ATTENDED'
             }).where(eq(programmeRegistrations.id, reg.id))
-            return { success: true, type: 'CHECK_IN' }
+            revalidatePath(`/dashboard/admin/programmes/${programmeId}/registrations`)
+            return { success: true, type: 'CHECK_IN', registrationId: reg.id }
         } else if (!reg.checkOutTime) {
             await db.update(programmeRegistrations).set({
                 checkOutTime: now,
-                checkOutBy: 'SELF_STATIC'
+                checkOutBy: sourceTag
             }).where(eq(programmeRegistrations.id, reg.id))
-            return { success: true, type: 'CHECK_OUT' }
+            revalidatePath(`/dashboard/admin/programmes/${programmeId}/registrations`)
+            return { success: true, type: 'CHECK_OUT', registrationId: reg.id }
         } else {
-            return { success: false, error: "You have already completed your attendance for this programme." }
+            return { success: false, registrationId: reg.id, error: "You have already completed your attendance for this programme." }
         }
 
     } catch (error: any) {
@@ -1742,19 +1758,22 @@ export async function getProgrammeRegistrations(programmeId: string) {
 
 export async function getRegistrationDetails(registrationId: string) {
     try {
+        const cleanId = registrationId.trim()
         const [result] = await db.select({
             registration: programmeRegistrations,
             programme: programmes,
             member: members,
             organization: organizations,
             user: users,
+            campZone: programmeCampZones,
         })
             .from(programmeRegistrations)
             .innerJoin(programmes, eq(programmeRegistrations.programmeId, programmes.id))
             .leftJoin(members, eq(programmeRegistrations.memberId, members.id))
             .leftJoin(organizations, eq(programmes.organizationId, organizations.id))
             .leftJoin(users, eq(programmeRegistrations.userId, users.id))
-            .where(eq(programmeRegistrations.id, registrationId))
+            .leftJoin(programmeCampZones, eq(programmeRegistrations.campZoneId, programmeCampZones.id))
+            .where(eq(programmeRegistrations.id, cleanId))
             .limit(1)
 
         if (!result) return null
@@ -1768,11 +1787,80 @@ export async function getRegistrationDetails(registrationId: string) {
             member: result.member,
             organization: result.organization,
             user: result.user,
+            campZone: result.campZone,
             securityHash
         }
     } catch (error) {
         console.error("Fetch Registration Details Error:", error)
         return null
+    }
+}
+
+export async function lookupRegistrationForVerify(programmeId: string, query: string) {
+    try {
+        const session = await getServerSession()
+        if (!session?.user?.id) return { success: false, error: "Unauthorized", registration: null }
+
+        const trimmed = query.trim()
+        if (!trimmed) return { success: false, error: "Enter a Registration ID, email, or security key.", registration: null }
+
+        // 1. Try direct ID match first
+        const direct = await getRegistrationDetails(trimmed)
+        if (direct) {
+            return { success: true, registration: direct }
+        }
+
+        // 2. Try email match within this programme
+        const [byEmail] = await db.select({ id: programmeRegistrations.id })
+            .from(programmeRegistrations)
+            .where(and(
+                eq(programmeRegistrations.programmeId, programmeId),
+                sql`LOWER(TRIM(${programmeRegistrations.email})) = LOWER(TRIM(${trimmed}))`
+            ))
+            .orderBy(desc(programmeRegistrations.registeredAt))
+            .limit(1)
+
+        if (byEmail) {
+            const reg = await getRegistrationDetails(byEmail.id)
+            return { success: true, registration: reg }
+        }
+
+        // 3. Try security hash (8 hex chars) or payment reference match within this programme
+        const [byRef] = await db.select({ id: programmeRegistrations.id })
+            .from(programmeRegistrations)
+            .where(and(
+                eq(programmeRegistrations.programmeId, programmeId),
+                or(
+                    eq(programmeRegistrations.paymentReference, trimmed),
+                    like(programmeRegistrations.id, `${trimmed}%`)
+                )
+            ))
+            .limit(1)
+
+        if (byRef) {
+            const reg = await getRegistrationDetails(byRef.id)
+            return { success: true, registration: reg }
+        }
+
+        // 4. If 8-char alphanumeric security key, scan programme registrations to match HMAC hash
+        if (/^[A-Fa-f0-9]{8}$/.test(trimmed)) {
+            const upper = trimmed.toUpperCase()
+            const rows = await db.select({ id: programmeRegistrations.id, email: programmeRegistrations.email })
+                .from(programmeRegistrations)
+                .where(eq(programmeRegistrations.programmeId, programmeId))
+            for (const row of rows) {
+                const h = await generateSecurityHash(row.id, row.email)
+                if (h === upper) {
+                    const reg = await getRegistrationDetails(row.id)
+                    return { success: true, registration: reg }
+                }
+            }
+        }
+
+        return { success: false, error: "No matching registration found for this programme.", registration: null }
+    } catch (error: any) {
+        console.error("Lookup Registration For Verify Error:", error)
+        return { success: false, error: error.message || "Lookup failed", registration: null }
     }
 }
 
@@ -2027,12 +2115,27 @@ export async function markAttendance(registrationId: string) {
         const session = await getServerSession()
         if (!session?.user?.id) return { success: false, error: "Unauthorized" }
 
+        const [existing] = await db.select({
+            id: programmeRegistrations.id,
+            programmeId: programmeRegistrations.programmeId,
+            checkInTime: programmeRegistrations.checkInTime,
+        })
+            .from(programmeRegistrations)
+            .where(eq(programmeRegistrations.id, registrationId))
+            .limit(1)
+
+        if (!existing) return { success: false, error: "Registration not found" }
+
+        const now = new Date()
         await db.update(programmeRegistrations).set({
-            status: 'ATTENDED'
+            status: 'ATTENDED',
+            checkInTime: existing.checkInTime || now,
+            checkInBy: session.user.id,
         }).where(eq(programmeRegistrations.id, registrationId))
 
         revalidatePath("/dashboard/admin/programmes")
-        return { success: true }
+        revalidatePath(`/dashboard/admin/programmes/${existing.programmeId}/registrations`)
+        return { success: true, checkInTime: existing.checkInTime || now }
     } catch (e) {
         return { success: false, error: "Failed to mark attendance" }
     }
