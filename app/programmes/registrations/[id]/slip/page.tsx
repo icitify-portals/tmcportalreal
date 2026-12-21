@@ -6,7 +6,7 @@ import { eq } from "drizzle-orm"
 import { redirect } from "next/navigation"
 import Image from "next/image"
 import Link from "next/link"
-import { MapPin, Calendar, Clock, User, ShieldCheck, Mail, Phone, CreditCard, Printer, Radio, Utensils, Eye, MessageSquare, Store, Award, Megaphone, Hash, Tv } from "lucide-react"
+import { MapPin, Calendar, Clock, User, ShieldCheck, Mail, Phone, CreditCard, Printer, Radio, Utensils, Eye, MessageSquare, Store, Award, Megaphone, Hash, Tv, BadgeCheck } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { ClientCurrency } from "@/components/ui/client-currency"
 import { format } from "date-fns"
@@ -431,13 +431,31 @@ export default async function AccessSlipPage({ params }: { params: Promise<{ id:
                         </div>
 
                         <div className="pt-4 border-t border-gray-100 space-y-2">
-                            <div className="flex items-center justify-between">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div className="flex items-center gap-2">
                                     <CreditCard className="w-4 h-4 text-gray-400" />
                                     <span className="text-xs font-medium text-gray-500">Amount Paid:</span>
                                     <ClientCurrency amount={parseFloat(registration.amountPaid || "0")} className="font-bold text-gray-900" />
                                 </div>
-                                <p className="text-[10px] font-mono text-gray-400">
+                                <div className="flex items-center gap-2">
+                                    <Calendar className="w-3.5 h-3.5 text-emerald-600" />
+                                    <span className="text-xs font-medium text-gray-500">Date of Payment:</span>
+                                    <span className="text-xs font-bold text-emerald-800">
+                                        {registration.paymentDate
+                                            ? format(new Date(registration.paymentDate), "MMM d, yyyy")
+                                            : registration.checkInWaiver
+                                            ? "Waived"
+                                            : "Pending"}
+                                    </span>
+                                </div>
+                            </div>
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                {registration.campZone && (
+                                    <span className="text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
+                                        Zone: {registration.campZone.code} — {registration.campZone.name}
+                                    </span>
+                                )}
+                                <p className="text-[10px] font-mono text-gray-400 ml-auto">
                                     REF: {registration.paymentReference || registration.id.substring(0, 8)}
                                 </p>
                             </div>
@@ -458,7 +476,7 @@ export default async function AccessSlipPage({ params }: { params: Promise<{ id:
                             : isPartiallyPaid ? "This receipt does not grant entry. Full payment required."
                             : "Please present this slip at the venue for entry."}
                     </p>
-                    <div className="flex items-center gap-3">
+                    <div className="flex flex-wrap items-center gap-3">
                         {!isUnpaid && (
                             <>
                                 <ShareButton 
@@ -466,6 +484,14 @@ export default async function AccessSlipPage({ params }: { params: Promise<{ id:
                                     text={`Check out my access slip for ${registration.programme.title}!`} 
                                     url={`${appUrl}/programmes/verify/${registration.id}?hash=${registration.securityHash}`} 
                                 />
+                                <Link
+                                    href={`/programmes/registrations/${registration.id}/tag`}
+                                    target="_blank"
+                                    className="inline-flex items-center gap-2 bg-emerald-50 text-emerald-800 border border-emerald-300 px-4 py-2 rounded-lg font-bold text-sm hover:bg-emerald-100 transition-colors"
+                                >
+                                    <BadgeCheck className="w-4 h-4" />
+                                    Print / Reprint Tag
+                                </Link>
                                 <PrintButton />
                             </>
                         )}

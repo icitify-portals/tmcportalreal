@@ -2,7 +2,7 @@ import { Suspense } from "react"
 import { getUserRegistrations } from "@/lib/actions/programmes"
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
-import { Calendar, MapPin, Printer, CreditCard, MessageSquare } from "lucide-react"
+import { Calendar, MapPin, Printer, CreditCard, MessageSquare, IdCard } from "lucide-react"
 import Link from "next/link"
 import { Button } from "@/components/ui/button"
 import { CertificateDownloadButton } from "@/components/programme/certificate-download-button"
@@ -88,6 +88,11 @@ async function MyProgrammesList() {
                                 <Button variant="outline" size="sm" asChild className="flex-1 border-green-200 text-green-700 hover:bg-green-50">
                                     <Link href={`/programmes/registrations/${reg.id}/slip`} target="_blank">
                                         <Printer className="mr-2 h-4 w-4" /> Slip
+                                    </Link>
+                                </Button>
+                                <Button variant="outline" size="sm" asChild className="flex-1 border-emerald-300 text-emerald-800 bg-emerald-50/50 hover:bg-emerald-100">
+                                    <Link href={`/programmes/registrations/${reg.id}/tag`} target="_blank">
+                                        <IdCard className="mr-2 h-4 w-4" /> Reprint Tag
                                     </Link>
                                 </Button>
                                 <Button variant="secondary" size="sm" asChild className="flex-1 bg-blue-50 text-blue-700 hover:bg-blue-100 border-blue-100">

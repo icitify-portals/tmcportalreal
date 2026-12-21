@@ -13,7 +13,7 @@ import {
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
-import { Printer, UserCheck, CheckCircle2, ShieldAlert, ShieldCheck, Award, BarChart3, Receipt } from "lucide-react"
+import { Printer, UserCheck, CheckCircle2, ShieldAlert, ShieldCheck, Award, BarChart3, Receipt, IdCard } from "lucide-react"
 import Link from "next/link"
 import { format } from "date-fns"
 import { ClientCurrency } from "@/components/ui/client-currency"
@@ -151,6 +151,20 @@ export function RegistrationsClientTable({
                                     className="h-7 px-3 border-blue-600 text-blue-600 hover:bg-blue-50 text-[10px] font-bold uppercase tracking-wider"
                                 >
                                     {isBulkLoading ? "Sending..." : "Send Certificates"}
+                                </Button>
+                                <Button
+                                    size="sm"
+                                    variant="outline"
+                                    asChild
+                                    className="h-7 px-3 border-emerald-600 text-emerald-700 hover:bg-emerald-50 text-[10px] font-bold uppercase tracking-wider"
+                                >
+                                    <Link
+                                        href={`/dashboard/admin/programmes/${programmeId}/tags?ids=${encodeURIComponent(selectedIds.join(","))}`}
+                                        target="_blank"
+                                    >
+                                        <IdCard className="mr-1 h-3 w-3" />
+                                        Print Selected Tags
+                                    </Link>
                                 </Button>
                             </div>
                         </div>
@@ -292,6 +306,11 @@ export function RegistrationsClientTable({
                                  <TableCell className="py-4 text-right">
                                     <div className="flex items-center justify-end gap-1">
                                         <WaiverToggleButton registrationId={reg.id} checkInWaiver={!!reg.checkInWaiver} />
+                                        <Button size="icon" variant="ghost" className="h-8 w-8 hover:bg-emerald-50" asChild title="Print Delegate Tag">
+                                            <Link href={`/programmes/registrations/${reg.id}/tag`} target="_blank">
+                                                <IdCard className="h-4 w-4 text-emerald-700" />
+                                            </Link>
+                                        </Button>
                                         <Button size="icon" variant="ghost" className="h-8 w-8 hover:bg-blue-50" asChild title="Print Access Slip">
                                             <Link href={`/programmes/registrations/${reg.id}/slip`} target="_blank">
                                                 <Printer className="h-4 w-4 text-blue-600" />

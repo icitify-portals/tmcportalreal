@@ -19,7 +19,8 @@ import {
     Sparkles,
     ExternalLink,
     Receipt,
-    Tent
+    Tent,
+    IdCard
 } from "lucide-react"
 import Link from "next/link"
 import { ExportRegistrationsCSV } from "@/components/admin/programmes/export-csv"
@@ -236,6 +237,12 @@ function RegistrationsHeader({ programme, registrations }: { programme: any, reg
                 <Link href={`/dashboard/admin/programmes/${programme.id}/kiosk`} target="_blank">
                     <Monitor className="mr-2 h-4 w-4" />
                     Launch Kiosk
+                </Link>
+            </Button>
+            <Button variant="outline" className="h-9 border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 font-semibold shadow-sm" asChild>
+                <Link href={`/dashboard/admin/programmes/${programme.id}/tags`} target="_blank">
+                    <IdCard className="mr-2 h-4 w-4 text-emerald-700" />
+                    Bulk Print Tags
                 </Link>
             </Button>
             <Button variant="outline" className="h-9 border-amber-200 text-amber-700 hover:bg-amber-50" asChild>

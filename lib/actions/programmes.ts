@@ -7,7 +7,7 @@ import {
     programmeCampZones,
     bulkRegistrationGroups, programmeSponsorshipPools,
     users, organizations, offices, officials, notifications,
-    financeBudgets, financeBudgetItems, meetings, financeTransactions,
+    financeBudgets, financeBudgetItems, meetings, financeTransactions, payments,
     roles, userRoles
 } from "@/lib/db/schema"
 import { v4 as uuidv4 } from "uuid"
@@ -1781,6 +1781,58 @@ export async function getRegistrationDetails(registrationId: string) {
         const securityHash = await generateSecurityHash(result.registration.id, result.registration.email)
         const tiers = await getEarlyBirdTiers(result.programme.id)
 
+        // Resolve exact Date of Payment (Paystack payment record -> bulk group payment -> registration timestamp)
+        let paymentDate: Date | null = null
+        try {
+            if (result.registration.paymentReference) {
+                const [payRow] = await db.select({ paidAt: payments.paidAt, createdAt: payments.createdAt })
+                    .from(payments)
+                    .where(eq(payments.paystackRef, result.registration.paymentReference))
+                    .limit(1)
+                if (payRow) {
+                    paymentDate = payRow.paidAt || payRow.createdAt || null
+                }
+            }
+            if (!paymentDate && result.registration.bulkGroupId) {
+                const [bg] = await db.select({
+                    createdAt: bulkRegistrationGroups.createdAt,
+                    paymentId: bulkRegistrationGroups.paymentId,
+                    paymentRef: bulkRegistrationGroups.paymentRef,
+                })
+                    .from(bulkRegistrationGroups)
+                    .where(eq(bulkRegistrationGroups.id, result.registration.bulkGroupId))
+                    .limit(1)
+                if (bg?.paymentId) {
+                    const [bp] = await db.select({ paidAt: payments.paidAt, createdAt: payments.createdAt })
+                        .from(payments)
+                        .where(eq(payments.id, bg.paymentId))
+                        .limit(1)
+                    if (bp) paymentDate = bp.paidAt || bp.createdAt || null
+                }
+                if (!paymentDate && bg?.paymentRef) {
+                    const [bp] = await db.select({ paidAt: payments.paidAt, createdAt: payments.createdAt })
+                        .from(payments)
+                        .where(eq(payments.paystackRef, bg.paymentRef))
+                        .limit(1)
+                    if (bp) paymentDate = bp.paidAt || bp.createdAt || null
+                }
+                if (!paymentDate && bg?.createdAt) {
+                    paymentDate = bg.createdAt
+                }
+            }
+            if (!paymentDate && (
+                result.registration.status === 'PAID' ||
+                result.registration.status === 'ATTENDED' ||
+                result.registration.status === 'PARTIALLY_PAID' ||
+                result.registration.status === 'REGISTERED' ||
+                parseFloat(result.registration.amountPaid || "0") > 0
+            )) {
+                paymentDate = result.registration.bulkClaimedAt || result.registration.registeredAt || null
+            }
+        } catch (err) {
+            console.error("Resolve paymentDate error:", err)
+        }
+
         return {
             ...result.registration,
             programme: { ...result.programme, tiers },
@@ -1788,7 +1840,8 @@ export async function getRegistrationDetails(registrationId: string) {
             organization: result.organization,
             user: result.user,
             campZone: result.campZone,
-            securityHash
+            securityHash,
+            paymentDate,
         }
     } catch (error) {
         console.error("Fetch Registration Details Error:", error)
@@ -1861,6 +1914,213 @@ export async function lookupRegistrationForVerify(programmeId: string, query: st
     } catch (error: any) {
         console.error("Lookup Registration For Verify Error:", error)
         return { success: false, error: error.message || "Lookup failed", registration: null }
+    }
+}
+
+export async function getBulkDelegateTagsData(programmeId: string, selectedIds?: string[]) {
+    try {
+        const session = await getServerSession()
+        if (!session?.user?.id) {
+            return { success: false, error: "Unauthorized", programme: null, zones: [], tags: [] as any[] }
+        }
+
+        const [programme] = await db.select().from(programmes).where(eq(programmes.id, programmeId)).limit(1)
+        if (!programme) {
+            return { success: false, error: "Programme not found", programme: null, zones: [], tags: [] as any[] }
+        }
+
+        const zones = await db
+            .select()
+            .from(programmeCampZones)
+            .where(eq(programmeCampZones.programmeId, programmeId))
+            .orderBy(asc(programmeCampZones.sortOrder), asc(programmeCampZones.name))
+
+        const memberOrg = aliasedTable(organizations, "tagMemberOrg")
+        const parentLgaOrg = aliasedTable(organizations, "tagParentLgaOrg")
+        const parentStateOrg = aliasedTable(organizations, "tagParentStateOrg")
+
+        const cleanIds = (selectedIds || []).map((s) => s.trim()).filter(Boolean)
+        const whereClause = cleanIds.length > 0
+            ? and(eq(programmeRegistrations.programmeId, programmeId), inArray(programmeRegistrations.id, cleanIds))
+            : eq(programmeRegistrations.programmeId, programmeId)
+
+        const rows = await db.select({
+            registration: programmeRegistrations,
+            user: {
+                id: users.id,
+                image: users.image,
+                name: users.name,
+            },
+            member: {
+                id: members.id,
+                memberId: members.memberId,
+            },
+            memberOrg: {
+                name: memberOrg.name,
+                level: memberOrg.level,
+                city: memberOrg.city,
+                state: memberOrg.state,
+            },
+            parentLgaOrg: {
+                name: parentLgaOrg.name,
+                state: parentLgaOrg.state,
+            },
+            parentStateOrg: {
+                name: parentStateOrg.name,
+            },
+            campZone: {
+                id: programmeCampZones.id,
+                code: programmeCampZones.code,
+                name: programmeCampZones.name,
+                venueName: programmeCampZones.venueName,
+            },
+        })
+            .from(programmeRegistrations)
+            .leftJoin(users, eq(programmeRegistrations.userId, users.id))
+            .leftJoin(members, eq(programmeRegistrations.memberId, members.id))
+            .leftJoin(memberOrg, eq(members.organizationId, memberOrg.id))
+            .leftJoin(parentLgaOrg, eq(memberOrg.parentId, parentLgaOrg.id))
+            .leftJoin(parentStateOrg, eq(parentLgaOrg.parentId, parentStateOrg.id))
+            .leftJoin(programmeCampZones, eq(programmeRegistrations.campZoneId, programmeCampZones.id))
+            .where(whereClause)
+            .orderBy(asc(programmeCampZones.sortOrder), asc(programmeRegistrations.name))
+
+        // Batch-fetch payment dates from payments table by paymentReference
+        const refs = Array.from(
+            new Set(
+                rows
+                    .map((r) => r.registration.paymentReference)
+                    .filter((ref): ref is string => Boolean(ref && ref.trim().length > 0))
+            )
+        )
+        const paymentDateByRef = new Map<string, Date>()
+        if (refs.length > 0) {
+            // Chunk in batches of 500 to keep IN clause safe
+            for (let i = 0; i < refs.length; i += 500) {
+                const chunk = refs.slice(i, i + 500)
+                const payRows = await db
+                    .select({
+                        paystackRef: payments.paystackRef,
+                        paidAt: payments.paidAt,
+                        createdAt: payments.createdAt,
+                    })
+                    .from(payments)
+                    .where(inArray(payments.paystackRef, chunk))
+                for (const p of payRows) {
+                    const dt = p.paidAt || p.createdAt
+                    if (p.paystackRef && dt) {
+                        paymentDateByRef.set(p.paystackRef, dt)
+                    }
+                }
+            }
+        }
+
+        // Batch-fetch bulk group payment dates if any
+        const bulkIds = Array.from(
+            new Set(
+                rows
+                    .map((r) => r.registration.bulkGroupId)
+                    .filter((id): id is string => Boolean(id))
+            )
+        )
+        const bulkDateById = new Map<string, Date>()
+        if (bulkIds.length > 0) {
+            const bgRows = await db
+                .select({
+                    id: bulkRegistrationGroups.id,
+                    createdAt: bulkRegistrationGroups.createdAt,
+                    paidAt: payments.paidAt,
+                })
+                .from(bulkRegistrationGroups)
+                .leftJoin(payments, eq(bulkRegistrationGroups.paymentId, payments.id))
+                .where(inArray(bulkRegistrationGroups.id, bulkIds))
+            for (const bg of bgRows) {
+                const dt = bg.paidAt || bg.createdAt
+                if (dt) bulkDateById.set(bg.id, dt)
+            }
+        }
+
+        const tags = await Promise.all(
+            rows.map(async (r) => {
+                const reg = r.registration
+                let resolvedBranch = reg.branch || ""
+                let resolvedLga = reg.lga || ""
+                let resolvedState = reg.state || ""
+
+                if (r.memberOrg) {
+                    if (r.memberOrg.level === "BRANCH") {
+                        if (!resolvedBranch) resolvedBranch = r.memberOrg.name || ""
+                        if (!resolvedLga) resolvedLga = r.memberOrg.city || r.parentLgaOrg?.name || ""
+                        if (!resolvedState) resolvedState = r.memberOrg.state || r.parentStateOrg?.name || r.parentLgaOrg?.state || ""
+                    } else if (r.memberOrg.level === "LOCAL_GOVERNMENT") {
+                        if (!resolvedLga) resolvedLga = r.memberOrg.name || r.memberOrg.city || ""
+                        if (!resolvedState) resolvedState = r.memberOrg.state || r.parentLgaOrg?.name || ""
+                    } else if (r.memberOrg.level === "STATE") {
+                        if (!resolvedState) resolvedState = r.memberOrg.name || r.memberOrg.state || ""
+                    }
+                }
+
+                let paymentDate: Date | null = null
+                if (reg.paymentReference && paymentDateByRef.has(reg.paymentReference)) {
+                    paymentDate = paymentDateByRef.get(reg.paymentReference)!
+                } else if (reg.bulkGroupId && bulkDateById.has(reg.bulkGroupId)) {
+                    paymentDate = bulkDateById.get(reg.bulkGroupId)!
+                } else if (
+                    reg.status === "PAID" ||
+                    reg.status === "ATTENDED" ||
+                    reg.status === "PARTIALLY_PAID" ||
+                    reg.status === "REGISTERED" ||
+                    parseFloat(reg.amountPaid || "0") > 0
+                ) {
+                    paymentDate = reg.bulkClaimedAt || reg.registeredAt || null
+                }
+
+                const securityHash = await generateSecurityHash(reg.id, reg.email)
+
+                return {
+                    id: reg.id,
+                    programmeId: reg.programmeId,
+                    name: reg.name,
+                    email: reg.email,
+                    phone: reg.phone || "",
+                    gender: reg.gender || "",
+                    state: resolvedState,
+                    lga: resolvedLga,
+                    branch: resolvedBranch,
+                    registrationTier: reg.registrationTier || "",
+                    status: reg.status || "REGISTERED",
+                    amountPaid: reg.amountPaid || "0.00",
+                    paymentReference: reg.paymentReference || "",
+                    checkInWaiver: Boolean(reg.checkInWaiver),
+                    memberId: r.member?.memberId || "",
+                    userImage: r.user?.image || "",
+                    campZoneId: r.campZone?.id || reg.campZoneId || null,
+                    campZoneCode: r.campZone?.code || "",
+                    campZoneName: r.campZone?.name || "",
+                    campZoneVenue: r.campZone?.venueName || "",
+                    securityHash,
+                    paymentDate: paymentDate ? paymentDate.toISOString() : null,
+                    registeredAt: reg.registeredAt ? reg.registeredAt.toISOString() : null,
+                }
+            })
+        )
+
+        return {
+            success: true,
+            programme: {
+                id: programme.id,
+                title: programme.title,
+                venue: programme.venue,
+                startDate: programme.startDate ? new Date(programme.startDate).toISOString() : null,
+                endDate: programme.endDate ? new Date(programme.endDate).toISOString() : null,
+                amount: programme.amount,
+            },
+            zones: zones.map((z) => ({ id: z.id, code: z.code, name: z.name, venueName: z.venueName })),
+            tags,
+        }
+    } catch (error: any) {
+        console.error("getBulkDelegateTagsData error:", error)
+        return { success: false, error: error.message || "Failed to load delegate tags", programme: null, zones: [], tags: [] as any[] }
     }
 }
 
