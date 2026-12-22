@@ -1089,6 +1089,7 @@ export const programmes = mysqlTable("programmes", {
     progBankAccountNumber: varchar("progBankAccountNumber", { length: 50 }),
     progBankAccountName: varchar("progBankAccountName", { length: 255 }),
     nextActionTicker: varchar("nextActionTicker", { length: 500 }),
+    assessmentConfig: json("assessmentConfig"),
     createdBy: varchar("createdBy", { length: 255 }).notNull().references(() => users.id),
     createdAt: timestamp("createdAt", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`),
     updatedAt: timestamp("updatedAt", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`).$defaultFn(() => new Date()).$onUpdateFn(() => new Date()),
@@ -1127,6 +1128,7 @@ export const programmeRegistrations = mysqlTable("programme_registrations", {
     id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
     programmeId: varchar("programmeId", { length: 255 }).notNull().references(() => programmes.id, { onDelete: "cascade" }),
     campZoneId: varchar("campZoneId", { length: 255 }).references(() => programmeCampZones.id, { onDelete: "set null" }),
+    campClassId: varchar("campClassId", { length: 255 }),
     userId: varchar("userId", { length: 255 }).references(() => users.id, { onDelete: "set null" }), // Can be non-member user
     memberId: varchar("memberId", { length: 255 }).references(() => members.id, { onDelete: "set null" }), // Linked member profile if exists
 
@@ -1318,6 +1320,113 @@ export const programmeClinicVisits = mysqlTable("programme_clinic_visits", {
     codeIdx: index("idx_clinic_code").on(t.programmeId, t.queueCode),
 }));
 
+// Camp Classes (e.g. Mini-Professional, Professional, Artisan, Elders, Arabist)
+export const programmeClasses = mysqlTable("programme_classes", {
+    id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
+    programmeId: varchar("programmeId", { length: 255 }).notNull().references(() => programmes.id, { onDelete: "cascade" }),
+    code: varchar("code", { length: 40 }).notNull(),
+    name: varchar("name", { length: 255 }).notNull(),
+    description: text("description"),
+    language: varchar("language", { length: 50 }).default("English"),
+    capacity: int("capacity"),
+    isActive: boolean("isActive").default(true),
+    sortOrder: int("sortOrder").default(0),
+    createdAt: timestamp("createdAt", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`),
+    updatedAt: timestamp("updatedAt", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`).$defaultFn(() => new Date()).$onUpdateFn(() => new Date()),
+}, (t) => ({
+    progIdx: index("idx_prog_classes_prog").on(t.programmeId),
+    progCodeUniq: uniqueIndex("uq_prog_classes_code").on(t.programmeId, t.code),
+}));
+
+// Lecture-Based or End-of-Camp Assessments (CBT, Short Theory, or Hybrid)
+export const programmeAssessments = mysqlTable("programme_assessments", {
+    id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
+    programmeId: varchar("programmeId", { length: 255 }).notNull().references(() => programmes.id, { onDelete: "cascade" }),
+    campClassId: varchar("campClassId", { length: 255 }).references(() => programmeClasses.id, { onDelete: "set null" }),
+    scheduleId: varchar("scheduleId", { length: 255 }).references(() => programmeSchedules.id, { onDelete: "set null" }), // null = End-of-Camp Exam
+    title: varchar("title", { length: 255 }).notNull(),
+    description: text("description"),
+    type: varchar("type", { length: 30 }).notNull().default("HYBRID"), // CBT | THEORY | HYBRID
+    scope: varchar("scope", { length: 30 }).notNull().default("LECTURE"), // LECTURE | FINAL_EXAM
+    durationMinutes: int("durationMinutes").default(30),
+    passMarkPercent: int("passMarkPercent").default(55),
+    weightPercent: int("weightPercent").default(100),
+    maxAttempts: int("maxAttempts").default(1),
+    shuffleQuestions: boolean("shuffleQuestions").default(true),
+    isPublished: boolean("isPublished").default(false),
+    startsAt: timestamp("startsAt", { mode: "date", fsp: 3 }),
+    endsAt: timestamp("endsAt", { mode: "date", fsp: 3 }),
+    createdBy: varchar("createdBy", { length: 255 }).references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("createdAt", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`),
+    updatedAt: timestamp("updatedAt", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`).$defaultFn(() => new Date()).$onUpdateFn(() => new Date()),
+}, (t) => ({
+    progIdx: index("idx_prog_assess_prog").on(t.programmeId),
+    classIdx: index("idx_prog_assess_class").on(t.campClassId),
+    schedIdx: index("idx_prog_assess_sched").on(t.scheduleId),
+}));
+
+// Assessment Questions (MCQ, True/False, Short Theory)
+export const programmeAssessmentQuestions = mysqlTable("programme_assessment_questions", {
+    id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
+    assessmentId: varchar("assessmentId", { length: 255 }).notNull().references(() => programmeAssessments.id, { onDelete: "cascade" }),
+    questionType: varchar("questionType", { length: 30 }).notNull().default("MCQ"), // MCQ | TRUE_FALSE | SHORT_THEORY
+    prompt: text("prompt").notNull(),
+    optionsJson: json("optionsJson"), // string[] for MCQ / TRUE_FALSE
+    correctOptionIndex: int("correctOptionIndex"),
+    modelAnswer: text("modelAnswer"), // Reference answer for theory grading
+    rubricKeywords: json("rubricKeywords"), // string[] keywords for open-source AI / rubric pre-scoring
+    maxMarks: decimal("maxMarks", { precision: 6, scale: 2 }).notNull().default("1.00"),
+    sortOrder: int("sortOrder").default(0),
+    createdAt: timestamp("createdAt", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`),
+}, (t) => ({
+    assessIdx: index("idx_prog_assess_q_assess").on(t.assessmentId),
+}));
+
+// Delegate Attempts per Assessment
+export const programmeAssessmentAttempts = mysqlTable("programme_assessment_attempts", {
+    id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
+    programmeId: varchar("programmeId", { length: 255 }).notNull().references(() => programmes.id, { onDelete: "cascade" }),
+    assessmentId: varchar("assessmentId", { length: 255 }).notNull().references(() => programmeAssessments.id, { onDelete: "cascade" }),
+    registrationId: varchar("registrationId", { length: 255 }).notNull().references(() => programmeRegistrations.id, { onDelete: "cascade" }),
+    userId: varchar("userId", { length: 255 }).references(() => users.id, { onDelete: "set null" }),
+    attemptNumber: int("attemptNumber").notNull().default(1),
+    startedAt: timestamp("startedAt", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`),
+    submittedAt: timestamp("submittedAt", { mode: "date", fsp: 3 }),
+    durationSeconds: int("durationSeconds").default(0),
+    autoScore: decimal("autoScore", { precision: 8, scale: 2 }).default("0.00"),
+    theoryScore: decimal("theoryScore", { precision: 8, scale: 2 }).default("0.00"),
+    totalScore: decimal("totalScore", { precision: 8, scale: 2 }).default("0.00"),
+    maxScore: decimal("maxScore", { precision: 8, scale: 2 }).default("0.00"),
+    percentage: decimal("percentage", { precision: 6, scale: 2 }).default("0.00"),
+    gradingStatus: varchar("gradingStatus", { length: 40 }).notNull().default("IN_PROGRESS"), // IN_PROGRESS | PENDING_THEORY_GRADING | GRADED
+    passed: boolean("passed").default(false),
+    gradedBy: varchar("gradedBy", { length: 255 }).references(() => users.id, { onDelete: "set null" }),
+    gradedAt: timestamp("gradedAt", { mode: "date", fsp: 3 }),
+}, (t) => ({
+    progIdx: index("idx_prog_att_prog").on(t.programmeId),
+    assessIdx: index("idx_prog_att_assess").on(t.assessmentId),
+    regIdx: index("idx_prog_att_reg").on(t.registrationId),
+}));
+
+// Individual Question Answers per Attempt
+export const programmeAssessmentAnswers = mysqlTable("programme_assessment_answers", {
+    id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
+    attemptId: varchar("attemptId", { length: 255 }).notNull().references(() => programmeAssessmentAttempts.id, { onDelete: "cascade" }),
+    questionId: varchar("questionId", { length: 255 }).notNull().references(() => programmeAssessmentQuestions.id, { onDelete: "cascade" }),
+    selectedOptionIndex: int("selectedOptionIndex"),
+    theoryAnswerText: text("theoryAnswerText"),
+    marksAwarded: decimal("marksAwarded", { precision: 6, scale: 2 }),
+    aiSuggestedMarks: decimal("aiSuggestedMarks", { precision: 6, scale: 2 }),
+    aiRationale: text("aiRationale"),
+    graderComment: text("graderComment"),
+    isAutoGraded: boolean("isAutoGraded").default(false),
+    updatedAt: timestamp("updatedAt", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`).$defaultFn(() => new Date()).$onUpdateFn(() => new Date()),
+}, (t) => ({
+    attIdx: index("idx_prog_ans_att").on(t.attemptId),
+    qIdx: index("idx_prog_ans_q").on(t.questionId),
+    attQUniq: uniqueIndex("uq_prog_ans_att_q").on(t.attemptId, t.questionId),
+}));
+
 // Programme Reports
 export const programmeReports = mysqlTable("programme_reports", {
     id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
@@ -1367,6 +1476,7 @@ export const programmeMealSchedules = mysqlTable("programme_meal_schedules", {
     id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
     programmeId: varchar("programmeId", { length: 255 }).notNull().references(() => programmes.id, { onDelete: "cascade" }),
     campZoneId: varchar("campZoneId", { length: 255 }).references(() => programmeCampZones.id, { onDelete: "set null" }),
+    campClassId: varchar("campClassId", { length: 255 }),
     dayNumber: int("dayNumber").notNull().default(1),
     date: varchar("date", { length: 100 }), // e.g. "Thu, Dec 24, 2026"
     mealType: varchar("mealType", { length: 50 }).notNull(), // 'BREAKFAST', 'LUNCH', 'DINNER', 'SAHUR', 'IFTAR'
@@ -1425,6 +1535,7 @@ export const programmeSchedules = mysqlTable("programme_schedules", {
     id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
     programmeId: varchar("programmeId", { length: 255 }).notNull().references(() => programmes.id, { onDelete: "cascade" }),
     campZoneId: varchar("campZoneId", { length: 255 }).references(() => programmeCampZones.id, { onDelete: "set null" }),
+    campClassId: varchar("campClassId", { length: 255 }),
     dayNumber: int("dayNumber").notNull().default(1),
     date: varchar("date", { length: 100 }), // e.g. "Day 1 - Thu, Dec 24, 2026"
     startTime: varchar("startTime", { length: 50 }).notNull(), // e.g. "09:00 AM"

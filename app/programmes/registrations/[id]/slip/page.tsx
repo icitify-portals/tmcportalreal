@@ -6,7 +6,7 @@ import { eq } from "drizzle-orm"
 import { redirect } from "next/navigation"
 import Image from "next/image"
 import Link from "next/link"
-import { MapPin, Calendar, Clock, User, ShieldCheck, Mail, Phone, CreditCard, Printer, Radio, Utensils, Eye, MessageSquare, Store, Award, Megaphone, Hash, Tv, BadgeCheck, Stethoscope } from "lucide-react"
+import { MapPin, Calendar, Clock, User, ShieldCheck, Mail, Phone, CreditCard, Printer, Radio, Utensils, Eye, MessageSquare, Store, Award, Megaphone, Hash, Tv, BadgeCheck, Stethoscope, GraduationCap } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { ClientCurrency } from "@/components/ui/client-currency"
 import { format } from "date-fns"
@@ -184,6 +184,12 @@ export default async function AccessSlipPage({ params }: { params: Promise<{ id:
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gray-50 hover:bg-blue-50 text-gray-700 hover:text-blue-800 border border-gray-200 text-xs font-bold transition-all shrink-0"
                         >
                             <Hash className="w-3.5 h-3.5 text-blue-600" /> Officer Rooms
+                        </Link>
+                        <Link 
+                            href={`/programmes/${registration.programmeId}/assessments?reg=${registration.id}`}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 text-xs font-bold transition-all shrink-0"
+                        >
+                            <GraduationCap className="w-3.5 h-3.5 text-blue-600" /> Classes &amp; Tests
                         </Link>
                         <Link 
                             href={`/programmes/${registration.programmeId}/clinic?reg=${registration.id}`}

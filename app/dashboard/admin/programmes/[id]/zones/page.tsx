@@ -48,6 +48,7 @@ const OFFICER_ROLES = [
     { value: "MEDIA", label: "Media / Broadcasts & Virtual" },
     { value: "CHECKIN", label: "Check-In / Registration Officer" },
     { value: "MEDICAL", label: "Medical / Clinic & Pharmacy Officer" },
+    { value: "EXAMINER", label: "Academic / Examiner & Grader" },
 ]
 
 export default function AdminProgrammeCampZonesPage() {

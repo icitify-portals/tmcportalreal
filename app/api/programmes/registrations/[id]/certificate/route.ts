@@ -5,6 +5,7 @@ import { eq } from "drizzle-orm";
 import { jsPDF } from "jspdf";
 import { promises as fs } from "fs";
 import path from "path";
+import { computeDelegateAssessmentSummary } from "@/lib/actions/programme-assessments";
 
 async function getBase64Image(url: string): Promise<string | null> {
     try {
@@ -71,6 +72,14 @@ export async function GET(
             return new NextResponse("Certificate only available for attended participants", { status: 403 });
         }
 
+        // Compute assessment tier (EXCELLENCE / MERIT / PARTICIPATION)
+        const assessSummary = await computeDelegateAssessmentSummary(
+            result.programme.id,
+            result.registration.id
+        );
+        const isExcellence = assessSummary.tier === "EXCELLENCE";
+        const isMerit = assessSummary.tier === "MERIT";
+
         const doc = new jsPDF({
             orientation: "landscape",
             unit: "mm",
@@ -80,13 +89,22 @@ export async function GET(
         const width = doc.internal.pageSize.getWidth();
         const height = doc.internal.pageSize.getHeight();
 
-        // --- Aesthetics: Borders ---
-        doc.setDrawColor(21, 128, 61); // Green-700
-        doc.setLineWidth(3);
-        doc.rect(5, 5, width - 10, height - 10);
-        doc.setDrawColor(234, 179, 8); // Gold
-        doc.setLineWidth(1);
-        doc.rect(8, 8, width - 16, height - 16);
+        // --- Aesthetics: Borders (Gold accent for Excellence / Merit) ---
+        if (isExcellence) {
+            doc.setDrawColor(180, 120, 8); // Rich Gold
+            doc.setLineWidth(3.5);
+            doc.rect(5, 5, width - 10, height - 10);
+            doc.setDrawColor(21, 128, 61); // TMC Green inner
+            doc.setLineWidth(1.2);
+            doc.rect(9, 9, width - 18, height - 18);
+        } else {
+            doc.setDrawColor(21, 128, 61); // Green-700
+            doc.setLineWidth(3);
+            doc.rect(5, 5, width - 10, height - 10);
+            doc.setDrawColor(234, 179, 8); // Gold
+            doc.setLineWidth(1);
+            doc.rect(8, 8, width - 16, height - 16);
+        }
 
         // --- Background Watermark — TMC text + faint logo ---
         doc.setTextColor(240, 240, 240);
@@ -106,15 +124,32 @@ export async function GET(
         } catch {}
 
         // --- Content ---
-        doc.setTextColor(21, 128, 61);
-        doc.setFontSize(35);
+        doc.setTextColor(isExcellence ? 161 : 21, isExcellence ? 98 : 128, isExcellence ? 7 : 61);
+        doc.setFontSize(34);
         doc.setFont("helvetica", "bold");
-        doc.text("CERTIFICATE OF PARTICIPATION", width / 2, 40, { align: "center" });
+        doc.text(assessSummary.certificateTitle.toUpperCase(), width / 2, 38, { align: "center" });
+
+        // Distinction / Merit Ribbon Pill
+        if (isExcellence || isMerit) {
+            const pillText = isExcellence
+                ? assessSummary.showScoreOnCertificate && assessSummary.finalPercentage !== null
+                    ? `PASSED WITH DISTINCTION (${assessSummary.finalPercentage}%)`
+                    : "PASSED WITH DISTINCTION"
+                : assessSummary.showScoreOnCertificate && assessSummary.finalPercentage !== null
+                ? `PASSED WITH MERIT (${assessSummary.finalPercentage}%)`
+                : "PASSED WITH MERIT";
+            doc.setFillColor(isExcellence ? 234 : 21, isExcellence ? 179 : 128, isExcellence ? 8 : 61);
+            doc.roundedRect(width / 2 - 48, 43, 96, 8, 4, 4, "F");
+            doc.setTextColor(isExcellence ? 20 : 255, isExcellence ? 20 : 255, isExcellence ? 20 : 255);
+            doc.setFontSize(10);
+            doc.setFont("helvetica", "bold");
+            doc.text(pillText, width / 2, 48.5, { align: "center" });
+        }
 
         doc.setFontSize(16);
         doc.setFont("helvetica", "normal");
         doc.setTextColor(100);
-        doc.text("This is to certify that", width / 2, 60, { align: "center" });
+        doc.text("This is to certify that", width / 2, 62, { align: "center" });
 
         // Name
         doc.setFontSize(30);
@@ -122,16 +157,29 @@ export async function GET(
         doc.setFont("helvetica", "bold");
         doc.text(result.registration.name.toUpperCase(), width / 2, 80, { align: "center" });
 
-        doc.setFontSize(16);
+        doc.setFontSize(15);
         doc.setFont("helvetica", "normal");
         doc.setTextColor(100);
-        doc.text("has successfully participated in the programme titled", width / 2, 100, { align: "center" });
+        const bodyLead = isExcellence
+            ? "has successfully completed and passed with Distinction the camp assessment for"
+            : isMerit
+            ? "has successfully completed and passed the camp assessment for"
+            : "has successfully participated in the programme titled";
+        doc.text(bodyLead, width / 2, 97, { align: "center" });
 
         // Programme Title
         doc.setFontSize(22);
         doc.setTextColor(21, 128, 61);
         doc.setFont("helvetica", "bold");
-        doc.text(result.programme.title, width / 2, 120, { align: "center" });
+        doc.text(result.programme.title, width / 2, 114, { align: "center" });
+
+        // Class Badge if assigned
+        if (assessSummary.className) {
+            doc.setFontSize(12);
+            doc.setTextColor(15, 23, 42);
+            doc.setFont("helvetica", "bold");
+            doc.text(`Camp Class: ${assessSummary.className}`, width / 2, 124, { align: "center" });
+        }
 
         // Organizer / Partner Text
         doc.setFontSize(14);
