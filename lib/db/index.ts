@@ -9,6 +9,11 @@ const globalForDb = globalThis as unknown as {
 
 const conn = globalForDb.conn ?? mysql.createPool({
     uri: process.env.DATABASE_URL,
+    connectionLimit: Number(process.env.DB_POOL_LIMIT || 25),
+    waitForConnections: true,
+    queueLimit: 250,
+    enableKeepAlive: true,
+    keepAliveInitialDelay: 10000,
 });
 
 if (process.env.NODE_ENV !== "production") globalForDb.conn = conn;

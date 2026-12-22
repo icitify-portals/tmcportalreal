@@ -18,6 +18,15 @@ import {
     users,
 } from "@/lib/db/schema"
 import { getServerSession } from "@/lib/session"
+import {
+    getCachedAssessmentBundle,
+    setCachedAssessmentBundle,
+    invalidateCachedAssessmentBundle,
+    saveExamDraftToRedis,
+    getExamDraftFromRedis,
+    clearExamDraftInRedis,
+    type CachedAssessmentBundle,
+} from "@/lib/exam-redis"
 
 export interface ProgrammeAssessmentConfig {
     passMarkPercent: number
@@ -55,6 +64,54 @@ function revalidateAssessmentPaths(programmeId: string) {
     revalidatePath(`/dashboard/admin/programmes/${programmeId}/schedule`)
     revalidatePath(`/programmes/${programmeId}/assessments`)
     revalidatePath(`/programmes/${programmeId}/schedule`)
+}
+
+async function getOrLoadAssessmentBundle(assessmentId: string): Promise<CachedAssessmentBundle | null> {
+    const cached = await getCachedAssessmentBundle(assessmentId)
+    if (cached) return cached
+
+    const [assessment] = await db
+        .select()
+        .from(programmeAssessments)
+        .where(eq(programmeAssessments.id, assessmentId))
+        .limit(1)
+    if (!assessment) return null
+
+    const questions = await db
+        .select()
+        .from(programmeAssessmentQuestions)
+        .where(eq(programmeAssessmentQuestions.assessmentId, assessmentId))
+        .orderBy(asc(programmeAssessmentQuestions.sortOrder))
+
+    const bundle: CachedAssessmentBundle = {
+        assessment: {
+            id: assessment.id,
+            programmeId: assessment.programmeId,
+            campClassId: assessment.campClassId || null,
+            title: assessment.title,
+            type: assessment.type,
+            scope: assessment.scope,
+            durationMinutes: assessment.durationMinutes ?? 30,
+            passMarkPercent: assessment.passMarkPercent ?? 55,
+            weightPercent: assessment.weightPercent ?? 100,
+            maxAttempts: assessment.maxAttempts ?? 1,
+            shuffleQuestions: Boolean(assessment.shuffleQuestions),
+            isPublished: Boolean(assessment.isPublished),
+            startsAt: assessment.startsAt ? new Date(assessment.startsAt).toISOString() : null,
+            endsAt: assessment.endsAt ? new Date(assessment.endsAt).toISOString() : null,
+        },
+        questions: questions.map((q) => ({
+            id: q.id,
+            questionType: q.questionType,
+            prompt: q.prompt,
+            options: Array.isArray(q.optionsJson) ? (q.optionsJson as string[]) : [],
+            correctOptionIndex: q.correctOptionIndex ?? null,
+            maxMarks: parseFloat(q.maxMarks || "1"),
+        })),
+    }
+
+    await setCachedAssessmentBundle(assessmentId, bundle)
+    return bundle
 }
 
 // ============================================================================
@@ -277,6 +334,7 @@ export async function createOrUpdateAssessment(data: {
                 .update(programmeAssessments)
                 .set({ ...payload, updatedAt: new Date() })
                 .where(and(eq(programmeAssessments.id, data.id), eq(programmeAssessments.programmeId, data.programmeId)))
+            await invalidateCachedAssessmentBundle(data.id)
             revalidateAssessmentPaths(data.programmeId)
             return { success: true, id: data.id }
         } else {
@@ -303,6 +361,7 @@ export async function togglePublishAssessment(assessmentId: string, programmeId:
             .update(programmeAssessments)
             .set({ isPublished, updatedAt: new Date() })
             .where(and(eq(programmeAssessments.id, assessmentId), eq(programmeAssessments.programmeId, programmeId)))
+        await invalidateCachedAssessmentBundle(assessmentId)
         revalidateAssessmentPaths(programmeId)
         return { success: true }
     } catch (error: any) {
@@ -317,6 +376,7 @@ export async function deleteAssessment(assessmentId: string, programmeId: string
         await db
             .delete(programmeAssessments)
             .where(and(eq(programmeAssessments.id, assessmentId), eq(programmeAssessments.programmeId, programmeId)))
+        await invalidateCachedAssessmentBundle(assessmentId)
         revalidateAssessmentPaths(programmeId)
         return { success: true }
     } catch (error: any) {
@@ -366,6 +426,7 @@ export async function addAssessmentQuestion(data: {
             sortOrder: Number(maxRow?.maxOrder || 0) + 1,
         })
 
+        await invalidateCachedAssessmentBundle(data.assessmentId)
         revalidateAssessmentPaths(data.programmeId)
         return { success: true }
     } catch (error: any) {
@@ -377,7 +438,13 @@ export async function deleteAssessmentQuestion(questionId: string, programmeId: 
     const session = await getServerSession()
     if (!session?.user?.id) return { success: false, error: "Unauthorized" }
     try {
+        const [q] = await db
+            .select({ assessmentId: programmeAssessmentQuestions.assessmentId })
+            .from(programmeAssessmentQuestions)
+            .where(eq(programmeAssessmentQuestions.id, questionId))
+            .limit(1)
         await db.delete(programmeAssessmentQuestions).where(eq(programmeAssessmentQuestions.id, questionId))
+        if (q?.assessmentId) await invalidateCachedAssessmentBundle(q.assessmentId)
         revalidateAssessmentPaths(programmeId)
         return { success: true }
     } catch (error: any) {
@@ -392,12 +459,9 @@ export async function deleteAssessmentQuestion(questionId: string, programmeId: 
 export async function startAssessmentAttempt(assessmentId: string, regId?: string) {
     try {
         const session = await getServerSession()
-        const [assessment] = await db
-            .select()
-            .from(programmeAssessments)
-            .where(eq(programmeAssessments.id, assessmentId))
-            .limit(1)
-        if (!assessment) return { success: false, error: "Assessment not found." }
+        const bundle = await getOrLoadAssessmentBundle(assessmentId)
+        if (!bundle) return { success: false, error: "Assessment not found." }
+        const { assessment, questions } = bundle
         if (!assessment.isPublished) return { success: false, error: "This assessment is not published yet." }
 
         const now = new Date()
@@ -412,7 +476,11 @@ export async function startAssessmentAttempt(assessmentId: string, regId?: strin
         let reg: any = null
         if (regId) {
             const [r] = await db
-                .select()
+                .select({
+                    id: programmeRegistrations.id,
+                    userId: programmeRegistrations.userId,
+                    campClassId: programmeRegistrations.campClassId,
+                })
                 .from(programmeRegistrations)
                 .where(and(eq(programmeRegistrations.id, regId), eq(programmeRegistrations.programmeId, assessment.programmeId)))
                 .limit(1)
@@ -422,7 +490,11 @@ export async function startAssessmentAttempt(assessmentId: string, regId?: strin
             if (session.user.id) conds.push(eq(programmeRegistrations.userId, session.user.id))
             if (session.user.email) conds.push(sql`LOWER(TRIM(${programmeRegistrations.email})) = LOWER(TRIM(${session.user.email}))`)
             const [r] = await db
-                .select()
+                .select({
+                    id: programmeRegistrations.id,
+                    userId: programmeRegistrations.userId,
+                    campClassId: programmeRegistrations.campClassId,
+                })
                 .from(programmeRegistrations)
                 .where(and(eq(programmeRegistrations.programmeId, assessment.programmeId), or(...conds)))
                 .orderBy(desc(programmeRegistrations.registeredAt))
@@ -436,7 +508,12 @@ export async function startAssessmentAttempt(assessmentId: string, regId?: strin
         }
 
         const existingAttempts = await db
-            .select()
+            .select({
+                id: programmeAssessmentAttempts.id,
+                attemptNumber: programmeAssessmentAttempts.attemptNumber,
+                startedAt: programmeAssessmentAttempts.startedAt,
+                gradingStatus: programmeAssessmentAttempts.gradingStatus,
+            })
             .from(programmeAssessmentAttempts)
             .where(
                 and(
@@ -448,6 +525,7 @@ export async function startAssessmentAttempt(assessmentId: string, regId?: strin
 
         // Resume in-progress attempt if exists
         let attempt = existingAttempts.find((a) => a.gradingStatus === "IN_PROGRESS")
+        let isResumed = Boolean(attempt)
         if (!attempt) {
             if (existingAttempts.length >= (assessment.maxAttempts ?? 1)) {
                 return { success: false, error: `Maximum attempts (${assessment.maxAttempts ?? 1}) already reached.` }
@@ -464,40 +542,47 @@ export async function startAssessmentAttempt(assessmentId: string, regId?: strin
                 startedAt: now,
                 gradingStatus: "IN_PROGRESS",
             })
-            const [created] = await db
-                .select()
-                .from(programmeAssessmentAttempts)
-                .where(eq(programmeAssessmentAttempts.id, id))
-                .limit(1)
-            attempt = created
+            attempt = { id, attemptNumber: nextNo, startedAt: now, gradingStatus: "IN_PROGRESS" }
         }
 
-        const questions = await db
-            .select()
-            .from(programmeAssessmentQuestions)
-            .where(eq(programmeAssessmentQuestions.assessmentId, assessmentId))
-            .orderBy(asc(programmeAssessmentQuestions.sortOrder))
-
-        const savedAnswers = await db
-            .select()
-            .from(programmeAssessmentAnswers)
-            .where(eq(programmeAssessmentAnswers.attemptId, attempt.id))
-
-        const answerMap = new Map(savedAnswers.map((a) => [a.questionId, a]))
+        // Load draft answers from Redis first (0 MySQL queries on resume!), fallback to MySQL if needed
+        const answerMap = new Map<string, { selectedOptionIndex?: number | null; theoryAnswerText?: string }>()
+        if (isResumed) {
+            const redisDraft = await getExamDraftFromRedis(attempt.id)
+            if (redisDraft?.answers) {
+                for (const [qId, val] of Object.entries(redisDraft.answers)) {
+                    answerMap.set(qId, val)
+                }
+            } else {
+                const savedAnswers = await db
+                    .select({
+                        questionId: programmeAssessmentAnswers.questionId,
+                        selectedOptionIndex: programmeAssessmentAnswers.selectedOptionIndex,
+                        theoryAnswerText: programmeAssessmentAnswers.theoryAnswerText,
+                    })
+                    .from(programmeAssessmentAnswers)
+                    .where(eq(programmeAssessmentAnswers.attemptId, attempt.id))
+                for (const a of savedAnswers) {
+                    answerMap.set(a.questionId, {
+                        selectedOptionIndex: a.selectedOptionIndex,
+                        theoryAnswerText: a.theoryAnswerText || "",
+                    })
+                }
+            }
+        }
 
         // Never expose correctOptionIndex or modelAnswer to delegate!
         let safeQuestions = questions.map((q) => ({
             id: q.id,
             questionType: q.questionType,
             prompt: q.prompt,
-            options: Array.isArray(q.optionsJson) ? (q.optionsJson as string[]) : [],
-            maxMarks: parseFloat(q.maxMarks || "1"),
+            options: q.options,
+            maxMarks: q.maxMarks,
             savedSelectedOptionIndex: answerMap.get(q.id)?.selectedOptionIndex ?? null,
             savedTheoryAnswerText: answerMap.get(q.id)?.theoryAnswerText ?? "",
         }))
 
         if (assessment.shuffleQuestions) {
-            // Deterministic shuffle per attempt so reload preserves order
             const seed = attempt.id
             safeQuestions = [...safeQuestions].sort((a, b) => {
                 const ha = (a.id + seed).split("").reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) % 9973, 7)
@@ -510,7 +595,7 @@ export async function startAssessmentAttempt(assessmentId: string, regId?: strin
             success: true,
             attempt: {
                 id: attempt.id,
-                startedAt: attempt.startedAt ? attempt.startedAt.toISOString() : now.toISOString(),
+                startedAt: attempt.startedAt ? new Date(attempt.startedAt).toISOString() : now.toISOString(),
                 durationMinutes: assessment.durationMinutes ?? 30,
                 title: assessment.title,
                 type: assessment.type,
@@ -528,47 +613,45 @@ export async function saveAssessmentDraftAnswers(
     answers: Array<{ questionId: string; selectedOptionIndex?: number | null; theoryAnswerText?: string }>
 ) {
     try {
-        const [attempt] = await db
-            .select()
-            .from(programmeAssessmentAttempts)
-            .where(eq(programmeAssessmentAttempts.id, attemptId))
-            .limit(1)
-        if (!attempt || attempt.gradingStatus !== "IN_PROGRESS") {
-            return { success: false, error: "Attempt is no longer editable." }
+        if (!attemptId || !Array.isArray(answers) || answers.length === 0) {
+            return { success: true }
         }
 
-        for (const ans of answers) {
-            const [existing] = await db
-                .select({ id: programmeAssessmentAnswers.id })
-                .from(programmeAssessmentAnswers)
-                .where(
-                    and(
-                        eq(programmeAssessmentAnswers.attemptId, attemptId),
-                        eq(programmeAssessmentAnswers.questionId, ans.questionId)
-                    )
-                )
-                .limit(1)
-
-            if (existing) {
-                await db
-                    .update(programmeAssessmentAnswers)
-                    .set({
-                        selectedOptionIndex: ans.selectedOptionIndex ?? null,
-                        theoryAnswerText: ans.theoryAnswerText ?? null,
-                        updatedAt: new Date(),
-                    })
-                    .where(eq(programmeAssessmentAnswers.id, existing.id))
-            } else {
-                await db.insert(programmeAssessmentAnswers).values({
-                    id: uuidv4(),
-                    attemptId,
-                    questionId: ans.questionId,
-                    selectedOptionIndex: ans.selectedOptionIndex ?? null,
-                    theoryAnswerText: ans.theoryAnswerText ?? null,
-                })
+        // Primary path: save draft directly to Redis (sub-millisecond, 0 MySQL queries!)
+        const draftMap: Record<string, { selectedOptionIndex?: number | null; theoryAnswerText?: string }> = {}
+        for (const a of answers) {
+            draftMap[a.questionId] = {
+                selectedOptionIndex: a.selectedOptionIndex ?? null,
+                theoryAnswerText: a.theoryAnswerText ?? "",
             }
         }
-        return { success: true }
+        const savedInRedis = await saveExamDraftToRedis(attemptId, {
+            answers: draftMap,
+            updatedAt: Date.now(),
+        })
+        if (savedInRedis) {
+            return { success: true, store: "redis" }
+        }
+
+        // Fallback if Redis is unavailable: single bulk MySQL upsert (1 query instead of N*2!)
+        const rows = answers.map((ans) => ({
+            id: uuidv4(),
+            attemptId,
+            questionId: ans.questionId,
+            selectedOptionIndex: ans.selectedOptionIndex ?? null,
+            theoryAnswerText: ans.theoryAnswerText ?? null,
+        }))
+        await db
+            .insert(programmeAssessmentAnswers)
+            .values(rows)
+            .onDuplicateKeyUpdate({
+                set: {
+                    selectedOptionIndex: sql`VALUES(selectedOptionIndex)`,
+                    theoryAnswerText: sql`VALUES(theoryAnswerText)`,
+                    updatedAt: new Date(),
+                },
+            })
+        return { success: true, store: "mysql" }
     } catch (error: any) {
         return { success: false, error: error.message }
     }
@@ -586,29 +669,38 @@ export async function submitAssessmentAttempt(
             .limit(1)
         if (!attempt) return { success: false, error: "Attempt not found." }
         if (attempt.gradingStatus !== "IN_PROGRESS") {
-            return { success: false, error: "Attempt has already been submitted." }
+            return {
+                success: true,
+                alreadySubmitted: true,
+                gradingStatus: attempt.gradingStatus,
+                autoScore: parseFloat(attempt.autoScore || "0"),
+                maxScore: parseFloat(attempt.maxScore || "0"),
+                percentage: parseFloat(attempt.percentage || "0"),
+                passed: Boolean(attempt.passed),
+            }
         }
 
-        const [assessment] = await db
-            .select()
-            .from(programmeAssessments)
-            .where(eq(programmeAssessments.id, attempt.assessmentId))
-            .limit(1)
-        if (!assessment) return { success: false, error: "Assessment not found." }
-
-        const questions = await db
-            .select()
-            .from(programmeAssessmentQuestions)
-            .where(eq(programmeAssessmentQuestions.assessmentId, attempt.assessmentId))
+        const bundle = await getOrLoadAssessmentBundle(attempt.assessmentId)
+        if (!bundle) return { success: false, error: "Assessment not found." }
+        const { assessment, questions } = bundle
 
         const answerByQ = new Map(answers.map((a) => [a.questionId, a]))
 
         let autoScore = 0
         let maxScore = 0
         let hasTheory = false
+        const upsertRows: Array<{
+            id: string
+            attemptId: string
+            questionId: string
+            selectedOptionIndex: number | null
+            theoryAnswerText: string | null
+            marksAwarded: string | null
+            isAutoGraded: boolean
+        }> = []
 
         for (const q of questions) {
-            const qMax = parseFloat(q.maxMarks || "1")
+            const qMax = q.maxMarks
             maxScore += qMax
             const userAns = answerByQ.get(q.id)
 
@@ -621,43 +713,36 @@ export async function submitAssessmentAttempt(
             } else {
                 isAutoGraded = true
                 const selected = userAns?.selectedOptionIndex
-                marksAwarded = selected !== null && selected !== undefined && selected === q.correctOptionIndex ? qMax : 0
+                marksAwarded =
+                    selected !== null && selected !== undefined && selected === q.correctOptionIndex ? qMax : 0
                 autoScore += marksAwarded
             }
 
-            const [existing] = await db
-                .select({ id: programmeAssessmentAnswers.id })
-                .from(programmeAssessmentAnswers)
-                .where(
-                    and(
-                        eq(programmeAssessmentAnswers.attemptId, attemptId),
-                        eq(programmeAssessmentAnswers.questionId, q.id)
-                    )
-                )
-                .limit(1)
+            upsertRows.push({
+                id: uuidv4(),
+                attemptId,
+                questionId: q.id,
+                selectedOptionIndex: userAns?.selectedOptionIndex ?? null,
+                theoryAnswerText: userAns?.theoryAnswerText ?? null,
+                marksAwarded: marksAwarded !== null ? marksAwarded.toFixed(2) : null,
+                isAutoGraded,
+            })
+        }
 
-            if (existing) {
-                await db
-                    .update(programmeAssessmentAnswers)
-                    .set({
-                        selectedOptionIndex: userAns?.selectedOptionIndex ?? null,
-                        theoryAnswerText: userAns?.theoryAnswerText ?? null,
-                        marksAwarded: marksAwarded !== null ? marksAwarded.toFixed(2) : null,
-                        isAutoGraded,
+        // SINGLE bulk SQL upsert for all answers (1 query instead of N*2 queries!)
+        if (upsertRows.length > 0) {
+            await db
+                .insert(programmeAssessmentAnswers)
+                .values(upsertRows)
+                .onDuplicateKeyUpdate({
+                    set: {
+                        selectedOptionIndex: sql`VALUES(selectedOptionIndex)`,
+                        theoryAnswerText: sql`VALUES(theoryAnswerText)`,
+                        marksAwarded: sql`VALUES(marksAwarded)`,
+                        isAutoGraded: sql`VALUES(isAutoGraded)`,
                         updatedAt: new Date(),
-                    })
-                    .where(eq(programmeAssessmentAnswers.id, existing.id))
-            } else {
-                await db.insert(programmeAssessmentAnswers).values({
-                    id: uuidv4(),
-                    attemptId,
-                    questionId: q.id,
-                    selectedOptionIndex: userAns?.selectedOptionIndex ?? null,
-                    theoryAnswerText: userAns?.theoryAnswerText ?? null,
-                    marksAwarded: marksAwarded !== null ? marksAwarded.toFixed(2) : null,
-                    isAutoGraded,
+                    },
                 })
-            }
         }
 
         const now = new Date()
@@ -684,7 +769,11 @@ export async function submitAssessmentAttempt(
             })
             .where(eq(programmeAssessmentAttempts.id, attemptId))
 
-        revalidateAssessmentPaths(assessment.programmeId)
+        // Clear transient Redis draft (non-blocking)
+        await clearExamDraftInRedis(attemptId)
+
+        // Note: Intentionally omit revalidatePath() here so 1,000+ simultaneous student
+        // submissions don't trigger a Next.js cache-invalidation storm.
         return {
             success: true,
             gradingStatus,

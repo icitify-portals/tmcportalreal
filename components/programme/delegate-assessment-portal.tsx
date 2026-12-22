@@ -77,26 +77,62 @@ export function DelegateAssessmentPortal({ programmeId, initialData, regId }: De
     const [secondsLeft, setSecondsLeft] = useState<number>(0)
     const [submitting, setSubmitting] = useState(false)
     const [savingDraft, setSavingDraft] = useState(false)
+    const [offlineNotice, setOfflineNotice] = useState(false)
 
     const answersRef = useRef(answers)
     answersRef.current = answers
+    const dirtyRef = useRef(false)
+    const autoSubmittedRef = useRef(false)
 
-    // Countdown timer + 15-second auto-save while taking exam
+    const draftStorageKey = (attemptId: string) => `nitp_exam_draft_${attemptId}`
+
+    const updateAnswer = (
+        questionId: string,
+        patch: { selectedOptionIndex?: number | null; theoryAnswerText?: string }
+    ) => {
+        setAnswers((prev) => {
+            const next = {
+                ...prev,
+                [questionId]: { ...prev[questionId], ...patch },
+            }
+            dirtyRef.current = true
+            if (activeAttempt) {
+                try {
+                    localStorage.setItem(
+                        draftStorageKey(activeAttempt.id),
+                        JSON.stringify({ answers: next, updatedAt: Date.now() })
+                    )
+                } catch {
+                    // Ignore storage quota errors
+                }
+            }
+            return next
+        })
+    }
+
+    // Countdown timer + dirty-only jittered (45-65s) Redis auto-save
     useEffect(() => {
         if (!activeAttempt) return
+        autoSubmittedRef.current = false
 
         const endMs = new Date(activeAttempt.startedAt).getTime() + activeAttempt.durationMinutes * 60 * 1000
         const updateTimer = () => {
             const left = Math.max(0, Math.floor((endMs - Date.now()) / 1000))
             setSecondsLeft(left)
-            if (left === 0 && !submitting) {
-                handleSubmitExam(true)
+            if (left === 0 && !autoSubmittedRef.current) {
+                autoSubmittedRef.current = true
+                // Random 0-8s jitter prevents 1,000 simultaneous timers hitting the server at the exact same ms
+                const jitterMs = Math.floor(Math.random() * 8000)
+                setTimeout(() => handleSubmitExam(true), jitterMs)
             }
         }
         updateTimer()
         const tick = setInterval(updateTimer, 1000)
 
+        // Jittered 45s-65s interval, syncing ONLY when dirty
+        const syncIntervalMs = 45000 + Math.floor(Math.random() * 20000)
         const autoSave = setInterval(async () => {
+            if (!dirtyRef.current) return
             const payload = Object.entries(answersRef.current).map(([questionId, v]) => ({
                 questionId,
                 selectedOptionIndex: v.selectedOptionIndex ?? null,
@@ -104,10 +140,21 @@ export function DelegateAssessmentPortal({ programmeId, initialData, regId }: De
             }))
             if (payload.length > 0) {
                 setSavingDraft(true)
-                await saveAssessmentDraftAnswers(activeAttempt.id, payload)
-                setSavingDraft(false)
+                try {
+                    const res = await saveAssessmentDraftAnswers(activeAttempt.id, payload)
+                    if (res.success) {
+                        dirtyRef.current = false
+                        setOfflineNotice(false)
+                    } else {
+                        setOfflineNotice(true)
+                    }
+                } catch {
+                    setOfflineNotice(true)
+                } finally {
+                    setSavingDraft(false)
+                }
             }
-        }, 15000)
+        }, syncIntervalMs)
 
         return () => {
             clearInterval(tick)
@@ -142,6 +189,23 @@ export function DelegateAssessmentPortal({ programmeId, initialData, regId }: De
                     theoryAnswerText: q.savedTheoryAnswerText,
                 }
             }
+            // Merge any newer offline localStorage backup for this attempt
+            try {
+                const rawLocal = localStorage.getItem(draftStorageKey(res.attempt.id))
+                if (rawLocal) {
+                    const parsed = JSON.parse(rawLocal)
+                    if (parsed?.answers && typeof parsed.answers === "object") {
+                        for (const [qId, val] of Object.entries(parsed.answers as Record<string, any>)) {
+                            if (val && (val.selectedOptionIndex !== null && val.selectedOptionIndex !== undefined || val.theoryAnswerText)) {
+                                initial[qId] = { ...initial[qId], ...val }
+                            }
+                        }
+                        dirtyRef.current = true
+                    }
+                }
+            } catch {
+                // Ignore localStorage read errors
+            }
             setAnswers(initial)
         } else {
             toast.error(res.error || "Could not start test")
@@ -157,9 +221,26 @@ export function DelegateAssessmentPortal({ programmeId, initialData, regId }: De
             selectedOptionIndex: answersRef.current[q.id]?.selectedOptionIndex ?? null,
             theoryAnswerText: answersRef.current[q.id]?.theoryAnswerText ?? "",
         }))
-        const res = await submitAssessmentAttempt(activeAttempt.id, payload)
+
+        // Retry up to 3 times with backoff so transient camp network blips never lose a submission
+        let res: any = null
+        for (let attemptNo = 1; attemptNo <= 3; attemptNo++) {
+            try {
+                res = await submitAssessmentAttempt(activeAttempt.id, payload)
+                if (res?.success) break
+            } catch {
+                // retry on transient network drop
+            }
+            if (attemptNo < 3) {
+                await new Promise((r) => setTimeout(r, attemptNo * 1500))
+            }
+        }
+
         setSubmitting(false)
-        if (res.success) {
+        if (res?.success) {
+            try {
+                localStorage.removeItem(draftStorageKey(activeAttempt.id))
+            } catch {}
             toast.success(
                 res.gradingStatus === "GRADED"
                     ? `Submitted! Score: ${res.percentage}% (${res.passed ? "PASSED" : "BELOW PASS MARK"})`
@@ -168,7 +249,11 @@ export function DelegateAssessmentPortal({ programmeId, initialData, regId }: De
             setActiveAttempt(null)
             window.location.reload()
         } else {
-            toast.error(res.error || "Submission failed")
+            setOfflineNotice(true)
+            toast.error(
+                res?.error ||
+                    "Network issue during submission. Your answers are safely saved on this device — please tap Submit again when signal returns."
+            )
         }
     }
 
@@ -184,6 +269,11 @@ export function DelegateAssessmentPortal({ programmeId, initialData, regId }: De
                         <h2 className="font-black text-base sm:text-lg">{activeAttempt.title}</h2>
                     </div>
                     <div className="flex items-center gap-3">
+                        {offlineNotice && (
+                            <span className="text-[11px] bg-amber-500 text-amber-950 font-bold px-2 py-0.5 rounded-full">
+                                Saved Locally (Offline Safe)
+                            </span>
+                        )}
                         {savingDraft && (
                             <span className="text-[11px] text-emerald-200 flex items-center gap-1">
                                 <Save className="w-3.5 h-3.5" /> Saving...
@@ -212,12 +302,7 @@ export function DelegateAssessmentPortal({ programmeId, initialData, regId }: De
                                         rows={4}
                                         placeholder="Write your short answer here..."
                                         value={answers[q.id]?.theoryAnswerText || ""}
-                                        onChange={(e) =>
-                                            setAnswers({
-                                                ...answers,
-                                                [q.id]: { ...answers[q.id], theoryAnswerText: e.target.value },
-                                            })
-                                        }
+                                        onChange={(e) => updateAnswer(q.id, { theoryAnswerText: e.target.value })}
                                     />
                                 ) : (
                                     <div className="space-y-2">
@@ -227,12 +312,7 @@ export function DelegateAssessmentPortal({ programmeId, initialData, regId }: De
                                                 <button
                                                     key={optIdx}
                                                     type="button"
-                                                    onClick={() =>
-                                                        setAnswers({
-                                                            ...answers,
-                                                            [q.id]: { ...answers[q.id], selectedOptionIndex: optIdx },
-                                                        })
-                                                    }
+                                                    onClick={() => updateAnswer(q.id, { selectedOptionIndex: optIdx })}
                                                     className={`w-full text-left p-3 rounded-xl border text-sm transition-all flex items-center gap-2.5 ${
                                                         selected
                                                             ? "bg-emerald-50 border-emerald-600 font-bold text-emerald-950"
