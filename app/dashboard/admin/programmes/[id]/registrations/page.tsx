@@ -215,55 +215,12 @@ export default async function ProgrammeRegistrationsPage({ params }: { params: P
 function RegistrationsHeader({ programme, registrations }: { programme: any, registrations: any[] }) {
     return (
         <div className="flex items-center gap-2 flex-wrap">
-            <CampOperationsMenu programmeId={programme.id} />
             <ShareProgrammeDialog
                 programme={programme}
                 buttonVariant="outline"
                 className="h-9 border-emerald-600 bg-emerald-700 hover:bg-emerald-800 text-white font-semibold shadow-sm"
             />
             <ExportRegistrationsCSV data={registrations} programmeTitle={programme.title} />
-            <Button variant="outline" className="h-9 border-emerald-600 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 font-semibold shadow-sm" asChild>
-                <Link href={`/dashboard/admin/programmes/${programme.id}/analytics`}>
-                    <BarChart3 className="mr-2 h-4 w-4 text-emerald-700" />
-                    Level Analytics
-                </Link>
-            </Button>
-            <Button variant="outline" className="h-9 border-green-200 text-green-700 hover:bg-green-50" asChild>
-                <Link href={`/dashboard/admin/programmes/${programme.id}/verify`}>
-                    <QrCode className="mr-2 h-4 w-4" />
-                    Verify Entry
-                </Link>
-            </Button>
-            <Button variant="outline" className="h-9 border-blue-200 text-blue-700 hover:bg-blue-50" asChild>
-                <Link href={`/dashboard/admin/programmes/${programme.id}/kiosk`} target="_blank">
-                    <Monitor className="mr-2 h-4 w-4" />
-                    Launch Kiosk
-                </Link>
-            </Button>
-            <Button variant="outline" className="h-9 border-amber-400 bg-amber-50 text-amber-900 hover:bg-amber-100 font-semibold shadow-sm" asChild>
-                <Link href={`/dashboard/admin/programmes/${programme.id}/payments`}>
-                    <Wrench className="mr-2 h-4 w-4 text-amber-700" />
-                    Resolve Payments
-                </Link>
-            </Button>
-            <Button variant="outline" className="h-9 border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 font-semibold shadow-sm" asChild>
-                <Link href={`/dashboard/admin/programmes/${programme.id}/tags`} target="_blank">
-                    <IdCard className="mr-2 h-4 w-4 text-emerald-700" />
-                    Bulk Print Tags
-                </Link>
-            </Button>
-            <Button variant="outline" className="h-9 border-amber-200 text-amber-700 hover:bg-amber-50" asChild>
-                <Link href={`/dashboard/admin/programmes/${programme.id}/poster`} target="_blank">
-                    <Layout className="mr-2 h-4 w-4" />
-                    Print Poster
-                </Link>
-            </Button>
-            <Button variant="outline" className="h-9 border-purple-200 text-purple-700 hover:bg-purple-50" asChild>
-                <Link href={`/dashboard/admin/programmes/${programme.id}/feedback`}>
-                    <MessageSquare className="mr-2 h-4 w-4" />
-                    Feedback
-                </Link>
-            </Button>
             <SyncPaymentsButton programmeId={programme.id} />
             <SendCertificatesButton programmeId={programme.id} />
             <ClearRegistrationsButton programmeId={programme.id} programmeTitle={programme.title} />

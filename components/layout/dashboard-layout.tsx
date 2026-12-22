@@ -17,6 +17,8 @@ import {
   MobileHeaderBackAndTitle,
   ResumeActivityBanner,
 } from "./mobile-nav-bar"
+import { ProgrammeOpsNavBar } from "@/components/admin/programmes/programme-ops-nav"
+import { Suspense } from "react"
 
 export function DashboardLayout({ children }: { children: React.ReactNode }) {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false)
@@ -157,6 +159,11 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
               {mounted && <NotificationBell />}
             </div>
             {mounted && <ResumeActivityBanner className="mb-4" />}
+            {mounted && (
+              <Suspense fallback={null}>
+                <ProgrammeOpsNavBar />
+              </Suspense>
+            )}
             {mounted && children}
           </div>
         </main>
