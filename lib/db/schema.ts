@@ -1427,6 +1427,76 @@ export const programmeAssessmentAnswers = mysqlTable("programme_assessment_answe
     attQUniq: uniqueIndex("uq_prog_ans_att_q").on(t.attemptId, t.questionId),
 }));
 
+// Official Letterhead Configurations per Jurisdiction (National, State, LG, District, Branch)
+export const organizationLetterheads = mysqlTable("organization_letterheads", {
+    id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
+    organizationId: varchar("organizationId", { length: 255 }).notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    jurisdictionType: varchar("jurisdictionType", { length: 40 }).notNull().default("BRANCH"), // NATIONAL | STATE | LOCAL_GOVERNMENT | DISTRICT | BRANCH
+    displayTitle: varchar("displayTitle", { length: 255 }).notNull(), // e.g. "LAGOS STATE", "OGIJO BRANCH", "NATIONAL HEADQUARTERS"
+    bismillahText: varchar("bismillahText", { length: 255 }).default("In the name of Allah, The Beneficent, The Merciful"),
+    mottoText: varchar("mottoText", { length: 255 }).default("Motto: Intansurullah Yansur'kum"),
+    addressLine1: varchar("addressLine1", { length: 500 }),
+    addressLine2: varchar("addressLine2", { length: 500 }), // e.g. P.O.Box: Unilag 1232 Akoka
+    phoneNumbers: varchar("phoneNumbers", { length: 255 }),
+    email: varchar("email", { length: 255 }),
+    website: varchar("website", { length: 255 }),
+    defaultSignatory1Name: varchar("defaultSignatory1Name", { length: 255 }),
+    defaultSignatory1Title: varchar("defaultSignatory1Title", { length: 255 }),
+    defaultSignatory1Image: text("defaultSignatory1Image"),
+    defaultSignatory2Name: varchar("defaultSignatory2Name", { length: 255 }),
+    defaultSignatory2Title: varchar("defaultSignatory2Title", { length: 255 }),
+    defaultSignatory2Image: text("defaultSignatory2Image"),
+    updatedBy: varchar("updatedBy", { length: 255 }).references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("createdAt", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`),
+    updatedAt: timestamp("updatedAt", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`).$defaultFn(() => new Date()).$onUpdateFn(() => new Date()),
+}, (t) => ({
+    orgUniq: uniqueIndex("uq_org_letterhead_org").on(t.organizationId),
+}));
+
+// Official Letters Composed by Officials Using Jurisdiction Letterheads
+export const officialLetters = mysqlTable("official_letters", {
+    id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
+    organizationId: varchar("organizationId", { length: 255 }).notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    letterheadId: varchar("letterheadId", { length: 255 }).references(() => organizationLetterheads.id, { onDelete: "set null" }),
+    authorUserId: varchar("authorUserId", { length: 255 }).notNull().references(() => users.id, { onDelete: "cascade" }),
+
+    jurisdictionType: varchar("jurisdictionType", { length: 40 }).notNull().default("BRANCH"),
+    letterheadSnapshot: json("letterheadSnapshot"), // snapshot of letterhead details at time of letter
+
+    referenceNo: varchar("referenceNo", { length: 120 }),
+    letterDate: varchar("letterDate", { length: 80 }),
+    hijriDate: varchar("hijriDate", { length: 120 }),
+
+    recipientName: varchar("recipientName", { length: 255 }),
+    recipientTitle: varchar("recipientTitle", { length: 255 }),
+    recipientAddress: text("recipientAddress"),
+
+    salutation: varchar("salutation", { length: 255 }).default("Assalamu alaykum warahmatullahi wabarakatuh,"),
+    subject: varchar("subject", { length: 500 }).notNull(),
+    bodyHtml: text("bodyHtml").notNull(),
+    closing: varchar("closing", { length: 255 }).default("Wassalamu alaykum,"),
+
+    // Dual Signatory Support (User can use 1 or both)
+    useSecondSignatory: boolean("useSecondSignatory").default(false),
+    signatory1Name: varchar("signatory1Name", { length: 255 }),
+    signatory1Title: varchar("signatory1Title", { length: 255 }),
+    signatory1Image: text("signatory1Image"),
+    signatory2Name: varchar("signatory2Name", { length: 255 }),
+    signatory2Title: varchar("signatory2Title", { length: 255 }),
+    signatory2Image: text("signatory2Image"),
+
+    ccList: text("ccList"),
+    status: varchar("status", { length: 30 }).notNull().default("DRAFT"), // DRAFT | FINALIZED
+    shareToken: varchar("shareToken", { length: 64 }),
+
+    createdAt: timestamp("createdAt", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`),
+    updatedAt: timestamp("updatedAt", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`).$defaultFn(() => new Date()).$onUpdateFn(() => new Date()),
+}, (t) => ({
+    orgIdx: index("idx_letters_org").on(t.organizationId),
+    authorIdx: index("idx_letters_author").on(t.authorUserId),
+    shareIdx: uniqueIndex("uq_letters_share_token").on(t.shareToken),
+}));
+
 // Programme Reports
 export const programmeReports = mysqlTable("programme_reports", {
     id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),

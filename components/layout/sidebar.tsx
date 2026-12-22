@@ -36,6 +36,7 @@ import {
   StickyNote,
   ListChecks,
   Trophy,
+  FileSignature,
 } from "lucide-react"
 import { signOut } from "next-auth/react"
 import { Button } from "@/components/ui/button"
@@ -64,6 +65,7 @@ const adminNavItems = [
   { href: "/dashboard/admin/programmes", label: "Programmes & Events", icon: Calendar },
   { href: "/dashboard/admin/programmes/reports", label: "Programme Reports", icon: BarChart3 },
   { href: "/dashboard/notes", label: "Meeting Notes", icon: StickyNote },
+  { href: "/dashboard/letters", label: "Official Letters", icon: FileSignature },
   { href: "/dashboard/admin/tmc-programmes", label: "Our Programmes", icon: BookOpen },
   { href: "/dashboard/admin/reports", label: "Activity Reports", icon: FileText },
   { href: "/dashboard/admin/special-programmes", label: "Special Resource Archive", icon: Library },
@@ -130,6 +132,7 @@ const officialNavItems = [
   { href: "/dashboard/member/occasions", label: "My Occasions", icon: Handshake },
   { href: "/dashboard/member/meetings", label: "Meetings", icon: Users },
   { href: "/dashboard/notes", label: "Meeting Notes", icon: StickyNote },
+  { href: "/dashboard/letters", label: "Official Letters", icon: FileSignature },
   { href: "/dashboard/messages", label: "Messages", icon: MessageSquare },
   { href: "/dashboard/official/members", label: "Members", icon: Users, isJurisdictionHeadOnly: true },
   { href: "/dashboard/official/payments", label: "Payments", icon: CreditCard },
