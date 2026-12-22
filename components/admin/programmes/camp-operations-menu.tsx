@@ -24,7 +24,8 @@ import {
     Hash,
     Tv,
     MapPin,
-    Radio
+    Radio,
+    IdCard
 } from "lucide-react"
 import Link from "next/link"
 
@@ -50,6 +51,13 @@ export function CampOperationsMenu({ programmeId }: { programmeId: string }) {
                     <Link href={`/dashboard/admin/programmes/${programmeId}/zones`} className="flex items-center gap-2 py-2">
                         <MapPin className="h-4 w-4 text-emerald-700" />
                         <span className="font-semibold text-xs">Camp Zones & Officers</span>
+                    </Link>
+                </DropdownMenuItem>
+
+                <DropdownMenuItem asChild className="rounded-xl cursor-pointer">
+                    <Link href={`/dashboard/admin/programmes/${programmeId}/tags`} target="_blank" className="flex items-center gap-2 py-2">
+                        <IdCard className="h-4 w-4 text-emerald-700" />
+                        <span className="font-semibold text-xs">Bulk Print Delegate Tags</span>
                     </Link>
                 </DropdownMenuItem>
 
