@@ -5,7 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { UserCheck, BarChart3, MessageSquare, Video, FileText, Search, X, XCircle, Share2, IdCard } from "lucide-react";
+import { UserCheck, BarChart3, MessageSquare, Video, FileText, Search, X, XCircle, Share2, IdCard, Wrench } from "lucide-react";
 import { ProgrammeActions } from "@/components/admin/programmes/programme-actions";
 import { ReviewActions } from "@/components/admin/programmes/review-actions";
 import { SubmitReportDialog } from "@/components/admin/programmes/submit-report-dialog";
@@ -203,6 +203,17 @@ export function ProgrammesClientGrid({
                         <a href={`/dashboard/admin/programmes/${p.id}/tags`} target="_blank" rel="noopener noreferrer">
                           <IdCard className="w-4 h-4 mr-2" />
                           Bulk Print Tags
+                        </a>
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        asChild
+                        className="bg-amber-950/60 hover:bg-amber-900/80 border border-amber-700/50 text-amber-300 font-semibold px-3 py-1.5 text-xs rounded-lg transition-colors"
+                      >
+                        <a href={`/dashboard/admin/programmes/${p.id}/payments`}>
+                          <Wrench className="w-4 h-4 mr-2" />
+                          Resolve Payments
                         </a>
                       </Button>
                       <Button

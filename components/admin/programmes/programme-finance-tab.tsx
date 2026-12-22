@@ -15,7 +15,8 @@ import {
     ExternalLink,
     TrendingUp,
     Users,
-    Download
+    Download,
+    Wrench
 } from "lucide-react"
 import { formatCurrency } from "@/lib/utils"
 import { syncAllProgrammePayments } from "@/lib/actions/programmes"
@@ -420,6 +421,14 @@ export function ProgrammeFinanceTab({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                            asChild
+                            className="bg-amber-400 hover:bg-amber-300 text-emerald-950 font-bold text-xs h-9 shadow-sm"
+                        >
+                            <Link href={`/dashboard/admin/programmes/${programmeId}/payments`}>
+                                <Wrench className="h-4 w-4 mr-1.5" /> Resolve Payment Issues
+                            </Link>
+                        </Button>
                         <Button
                             onClick={exportComprehensiveAudit}
                             className="bg-white hover:bg-slate-100 text-emerald-950 font-bold text-xs h-9 shadow-sm"

@@ -10,7 +10,7 @@ import {
     DropdownMenuSeparator,
     DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { MoreHorizontal, Edit, Trash, Loader2, Users, Calendar, XCircle, Share2, Tent, IdCard } from "lucide-react"
+import { MoreHorizontal, Edit, Trash, Loader2, Users, Calendar, XCircle, Share2, Tent, IdCard, Wrench } from "lucide-react"
 import { EditProgrammeDialog } from "./edit-programme-dialog"
 import { deleteProgramme, postponeProgramme, cancelProgramme } from "@/lib/actions/programmes"
 import { toast } from "sonner"
@@ -128,6 +128,12 @@ export function ProgrammeActions({ programme, canEdit = true }: ProgrammeActions
                     <DropdownMenuItem asChild>
                         <Link href={`/dashboard/admin/programmes/${programme.id}/tags`} target="_blank">
                             <IdCard className="mr-2 h-4 w-4 text-emerald-600" /> Bulk Print Tags
+                        </Link>
+                    </DropdownMenuItem>
+
+                    <DropdownMenuItem asChild>
+                        <Link href={`/dashboard/admin/programmes/${programme.id}/payments`}>
+                            <Wrench className="mr-2 h-4 w-4 text-amber-600" /> Resolve Payments
                         </Link>
                     </DropdownMenuItem>
 

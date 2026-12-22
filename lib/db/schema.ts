@@ -1247,6 +1247,25 @@ export const programmeSponsorshipPoolsRelations = relations(programmeSponsorship
     claims: many(programmeRegistrations),
 }));
 
+// Immutable Audit Log for Admin Payment Resolutions (Individual, Bulk, Sponsor)
+export const programmePaymentResolutions = mysqlTable("programme_payment_resolutions", {
+    id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
+    programmeId: varchar("programmeId", { length: 255 }).notNull().references(() => programmes.id, { onDelete: "cascade" }),
+    adminUserId: varchar("adminUserId", { length: 255 }).notNull().references(() => users.id, { onDelete: "cascade" }),
+    targetType: varchar("targetType", { length: 30 }).notNull(), // 'INDIVIDUAL' | 'BULK' | 'SPONSOR'
+    targetId: varchar("targetId", { length: 255 }).notNull(),
+    action: varchar("action", { length: 80 }).notNull(),
+    amountDelta: decimal("amountDelta", { precision: 12, scale: 2 }).default("0.00"),
+    paymentReference: varchar("paymentReference", { length: 255 }),
+    reason: text("reason"),
+    beforeJson: json("beforeJson"),
+    afterJson: json("afterJson"),
+    createdAt: timestamp("createdAt", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`),
+}, (t) => ({
+    programmeIdx: index("idx_prog_pay_res_prog").on(t.programmeId),
+    targetIdx: index("idx_prog_pay_res_target").on(t.targetType, t.targetId),
+}));
+
 // Programme Reports
 export const programmeReports = mysqlTable("programme_reports", {
     id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
