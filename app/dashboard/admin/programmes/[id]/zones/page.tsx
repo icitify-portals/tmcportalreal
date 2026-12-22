@@ -47,6 +47,7 @@ const OFFICER_ROLES = [
     { value: "SUPERVISORY", label: "Supervisory / KPI Committee" },
     { value: "MEDIA", label: "Media / Broadcasts & Virtual" },
     { value: "CHECKIN", label: "Check-In / Registration Officer" },
+    { value: "MEDICAL", label: "Medical / Clinic & Pharmacy Officer" },
 ]
 
 export default function AdminProgrammeCampZonesPage() {
@@ -444,6 +445,9 @@ export default function AdminProgrammeCampZonesPage() {
 
                                         {/* Quick Zone Operations Links */}
                                         <div className="flex flex-wrap gap-1.5 pt-2 border-t">
+                                            <Link href={`/dashboard/admin/programmes/${id}/clinic?zone=${z.code}`}>
+                                                <Button variant="outline" size="sm" className="h-7 text-xs text-rose-700 border-rose-200">Clinic</Button>
+                                            </Link>
                                             <Link href={`/dashboard/admin/programmes/${id}/meals?zone=${z.code}`}>
                                                 <Button variant="outline" size="sm" className="h-7 text-xs">Meals</Button>
                                             </Link>

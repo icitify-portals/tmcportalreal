@@ -1266,6 +1266,58 @@ export const programmePaymentResolutions = mysqlTable("programme_payment_resolut
     targetIdx: index("idx_prog_pay_res_target").on(t.targetType, t.targetId),
 }));
 
+// Digital Camp Clinic & Pharmacy Queue Visits
+export const programmeClinicVisits = mysqlTable("programme_clinic_visits", {
+    id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
+    programmeId: varchar("programmeId", { length: 255 }).notNull().references(() => programmes.id, { onDelete: "cascade" }),
+    campZoneId: varchar("campZoneId", { length: 255 }).references(() => programmeCampZones.id, { onDelete: "set null" }),
+    registrationId: varchar("registrationId", { length: 255 }).references(() => programmeRegistrations.id, { onDelete: "set null" }),
+    userId: varchar("userId", { length: 255 }).references(() => users.id, { onDelete: "set null" }),
+
+    queueCode: varchar("queueCode", { length: 40 }).notNull(),
+    queueSequence: int("queueSequence").notNull().default(1),
+    visitDate: varchar("visitDate", { length: 10 }).notNull(), // YYYY-MM-DD
+
+    patientName: varchar("patientName", { length: 255 }).notNull(),
+    patientEmail: varchar("patientEmail", { length: 255 }),
+    patientPhone: varchar("patientPhone", { length: 100 }),
+    gender: varchar("gender", { length: 30 }),
+    age: varchar("age", { length: 20 }),
+
+    priority: varchar("priority", { length: 20 }).notNull().default("NORMAL"), // NORMAL | URGENT | EMERGENCY
+    status: varchar("status", { length: 40 }).notNull().default("WAITING_FOR_DOCTOR"),
+    // WAITING_FOR_DOCTOR | WITH_DOCTOR | SENT_TO_PHARMACY | READY_FOR_PICKUP | IN_OBSERVATION | REFERRED | COMPLETED | CANCELLED
+
+    vitals: json("vitals"), // { bp?, temp?, pulse?, weight? }
+    complaint: text("complaint"),
+    clinicalNotes: text("clinicalNotes"),
+    diagnosis: text("diagnosis"),
+    prescriptions: json("prescriptions"), // Array<{ drug, dosage, frequency, duration, instructions? }>
+    pharmacyNotes: text("pharmacyNotes"),
+
+    notifyEmail: boolean("notifyEmail").default(true),
+    notifySms: boolean("notifySms").default(false),
+
+    doctorId: varchar("doctorId", { length: 255 }).references(() => users.id, { onDelete: "set null" }),
+    doctorName: varchar("doctorName", { length: 255 }),
+    pharmacistId: varchar("pharmacistId", { length: 255 }).references(() => users.id, { onDelete: "set null" }),
+    pharmacistName: varchar("pharmacistName", { length: 255 }),
+
+    checkedInAt: timestamp("checkedInAt", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`),
+    consultationStartedAt: timestamp("consultationStartedAt", { mode: "date", fsp: 3 }),
+    sentToPharmacyAt: timestamp("sentToPharmacyAt", { mode: "date", fsp: 3 }),
+    readyForPickupAt: timestamp("readyForPickupAt", { mode: "date", fsp: 3 }),
+    dispensedAt: timestamp("dispensedAt", { mode: "date", fsp: 3 }),
+
+    createdAt: timestamp("createdAt", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`),
+    updatedAt: timestamp("updatedAt", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`).$defaultFn(() => new Date()).$onUpdateFn(() => new Date()),
+}, (t) => ({
+    progIdx: index("idx_clinic_prog").on(t.programmeId),
+    zoneIdx: index("idx_clinic_zone").on(t.campZoneId),
+    statusIdx: index("idx_clinic_status").on(t.programmeId, t.status),
+    codeIdx: index("idx_clinic_code").on(t.programmeId, t.queueCode),
+}));
+
 // Programme Reports
 export const programmeReports = mysqlTable("programme_reports", {
     id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
