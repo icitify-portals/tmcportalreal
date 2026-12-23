@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { db } from "@/lib/db"
 import { officialLetters } from "@/lib/db/schema"
 import { eq } from "drizzle-orm"
+import { canAccessOfficialLetter } from "@/lib/letters-auth"
 // @ts-ignore html-to-docx has no bundled type declarations
 import HTMLtoDOCX from "html-to-docx"
 import sharp from "sharp"
@@ -34,7 +35,7 @@ async function renderMonogramPngBase64(accentHex: string): Promise<string> {
 }
 
 export async function GET(
-    _req: NextRequest,
+    req: NextRequest,
     { params }: { params: Promise<{ id: string }> }
 ) {
     try {
@@ -47,6 +48,12 @@ export async function GET(
 
         if (!letter) {
             return new NextResponse("Letter not found", { status: 404 })
+        }
+
+        const token = req.nextUrl.searchParams.get("token")
+        const allowed = await canAccessOfficialLetter(letter, token)
+        if (!allowed) {
+            return new NextResponse("Unauthorized", { status: 403 })
         }
 
         const lh = (letter.letterheadSnapshot as LetterheadProfile | null) || {

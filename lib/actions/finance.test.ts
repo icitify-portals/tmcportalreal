@@ -85,11 +85,18 @@ describe('Finance Actions', () => {
                 user: { id: 'user-1' }
             })
 
-            // Mock fetching the request
-            ;(db.select as any).mockReturnValue({
-                from: vi.fn().mockReturnThis(),
-                where: vi.fn().mockResolvedValue([{ id: 'req-1', status: 'APPROVED', amount: '1000', organizationId: 'org-1', title: 'Test Request' }])
-            })
+            // Mock fetching the request (first select) and subsequent email lookup selects (.limit(1))
+            ;(db.select as any)
+                .mockReturnValueOnce({
+                    from: vi.fn().mockReturnThis(),
+                    where: vi.fn().mockResolvedValue([{ id: 'req-1', status: 'APPROVED', amount: '1000', organizationId: 'org-1', requesterId: 'req-user-1', title: 'Test Request' }])
+                })
+                .mockReturnValue({
+                    from: vi.fn().mockReturnThis(),
+                    where: vi.fn().mockReturnValue({
+                        limit: vi.fn().mockResolvedValue([])
+                    })
+                })
 
             const mockTx = {
                 update: vi.fn(() => ({
@@ -124,7 +131,7 @@ describe('Finance Actions', () => {
             const result = await disburseRequest('req-1')
 
             expect(result.success).toBe(false)
-            expect(result.error).toContain('approved first')
+            expect(result.error).toContain('must be approved')
         })
     })
 

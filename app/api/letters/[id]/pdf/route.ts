@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { db } from "@/lib/db"
 import { officialLetters } from "@/lib/db/schema"
 import { eq } from "drizzle-orm"
+import { canAccessOfficialLetter } from "@/lib/letters-auth"
 import { jsPDF } from "jspdf"
 import sharp from "sharp"
 import path from "path"
@@ -86,7 +87,7 @@ async function renderMonogramPngBase64(accentHex: string): Promise<string | null
 }
 
 export async function GET(
-    _req: NextRequest,
+    req: NextRequest,
     { params }: { params: Promise<{ id: string }> }
 ) {
     try {
@@ -99,6 +100,12 @@ export async function GET(
 
         if (!letter) {
             return new NextResponse("Letter not found", { status: 404 })
+        }
+
+        const token = req.nextUrl.searchParams.get("token")
+        const allowed = await canAccessOfficialLetter(letter, token)
+        if (!allowed) {
+            return new NextResponse("Unauthorized", { status: 403 })
         }
 
         const lh = (letter.letterheadSnapshot as LetterheadProfile | null) || {

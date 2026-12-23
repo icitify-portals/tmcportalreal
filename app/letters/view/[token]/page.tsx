@@ -53,13 +53,13 @@ export default async function PublicOfficialLetterViewPage({
             {/* Top Action Bar */}
             <div className="max-w-[210mm] mx-auto mb-4 flex flex-wrap items-center justify-end gap-2 no-print">
                 <Button variant="outline" size="sm" asChild className="bg-white">
-                    <a href={`/api/letters/${letter.id}/pdf`}>
+                    <a href={`/api/letters/${letter.id}/pdf?token=${encodeURIComponent(token)}`}>
                         <Download className="w-4 h-4 mr-1.5 text-red-600" />
                         Download PDF
                     </a>
                 </Button>
                 <Button variant="outline" size="sm" asChild className="bg-white">
-                    <a href={`/api/letters/${letter.id}/docx`}>
+                    <a href={`/api/letters/${letter.id}/docx?token=${encodeURIComponent(token)}`}>
                         <FileText className="w-4 h-4 mr-1.5 text-blue-600" />
                         Download Word (.docx)
                     </a>
