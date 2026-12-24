@@ -2,7 +2,19 @@
 
 import { useMemo, useState } from "react"
 import Link from "next/link"
-import { ArrowLeft, Printer, Search, Filter, LayoutGrid, Rows2, IdCard } from "lucide-react"
+import { format } from "date-fns"
+import {
+    ArrowLeft,
+    Printer,
+    Search,
+    Filter,
+    LayoutGrid,
+    Rows2,
+    IdCard,
+    ArrowUpDown,
+    Calendar,
+    X,
+} from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Badge } from "@/components/ui/badge"
@@ -11,6 +23,12 @@ import {
     type DelegateTagData,
     type DelegateTagProgrammeInfo,
 } from "@/components/programme/delegate-tag-card"
+import {
+    matchesRegistrationDateRange,
+    resolveTimestampMs,
+    sortDelegateTags,
+    type DelegateTagSortMode,
+} from "@/lib/delegate-tags-sort"
 
 interface ZoneOption {
     id: string
@@ -18,13 +36,36 @@ interface ZoneOption {
     name: string
 }
 
+type BulkTagItem = DelegateTagData & {
+    campZoneId?: string | null
+    campZoneSortOrder?: number | null
+    registeredAtMs?: number | null
+    paymentDateMs?: number | null
+}
+
 interface BulkTagsPrinterProps {
     programmeId: string
     programme: DelegateTagProgrammeInfo
     zones: ZoneOption[]
-    tags: (DelegateTagData & { campZoneId?: string | null })[]
+    tags: BulkTagItem[]
     preselectedCount: number
     appUrl: string
+}
+
+const SORT_LABELS: Record<DelegateTagSortMode, string> = {
+    REG_DATE_ASC: "Registration Date (Oldest → Newest)",
+    REG_DATE_DESC: "Registration Date (Newest → Oldest)",
+    PAY_DATE_ASC: "Payment Date (Oldest → Newest)",
+    PAY_DATE_DESC: "Payment Date (Newest → Oldest)",
+    NAME_ASC: "Delegate Name (A → Z)",
+    ZONE_NAME_ASC: "Camp Zone, then Name (A → Z)",
+}
+
+function formatExactTimestamp(ms: number | null): string | null {
+    if (ms === null) return null
+    const d = new Date(ms)
+    if (Number.isNaN(d.getTime())) return null
+    return format(d, "dd MMM yyyy, HH:mm")
 }
 
 export function BulkTagsPrinter({
@@ -37,14 +78,17 @@ export function BulkTagsPrinter({
 }: BulkTagsPrinterProps) {
     const [zoneFilter, setZoneFilter] = useState<string>("ALL")
     const [statusFilter, setStatusFilter] = useState<string>(preselectedCount > 0 ? "ALL" : "PAID_OR_WAIVED")
+    const [sortBy, setSortBy] = useState<DelegateTagSortMode>("REG_DATE_ASC")
+    const [regDateFrom, setRegDateFrom] = useState<string>("")
+    const [regDateTo, setRegDateTo] = useState<string>("")
     const [search, setSearch] = useState("")
     const [layout, setLayout] = useState<"4_PER_PAGE" | "2_PER_PAGE">("4_PER_PAGE")
     const [batchSize, setBatchSize] = useState<number>(100)
     const [batchIndex, setBatchIndex] = useState<number>(0)
 
-    const filteredTags = useMemo(() => {
+    const filteredAndSortedTags = useMemo(() => {
         const q = search.trim().toLowerCase()
-        return tags.filter((t) => {
+        const filtered = tags.filter((t) => {
             if (zoneFilter === "UNASSIGNED") {
                 if (t.campZoneId) return false
             } else if (zoneFilter !== "ALL") {
@@ -60,6 +104,10 @@ export function BulkTagsPrinter({
                     t.status === "REGISTERED" ||
                     Boolean(t.checkInWaiver)
                 if (!ok) return false
+            }
+
+            if (regDateFrom || regDateTo) {
+                if (!matchesRegistrationDateRange(t, regDateFrom, regDateTo)) return false
             }
 
             if (q) {
@@ -82,19 +130,45 @@ export function BulkTagsPrinter({
 
             return true
         })
-    }, [tags, zoneFilter, statusFilter, search])
 
-    const totalBatches = batchSize === 0 ? 1 : Math.max(1, Math.ceil(filteredTags.length / batchSize))
+        return sortDelegateTags(filtered, sortBy)
+    }, [tags, zoneFilter, statusFilter, regDateFrom, regDateTo, search, sortBy])
+
+    const totalBatches = batchSize === 0 ? 1 : Math.max(1, Math.ceil(filteredAndSortedTags.length / batchSize))
     const safeBatchIndex = Math.min(batchIndex, totalBatches - 1)
 
     const visibleTags = useMemo(() => {
-        if (batchSize === 0) return filteredTags
+        if (batchSize === 0) return filteredAndSortedTags
         const start = safeBatchIndex * batchSize
-        return filteredTags.slice(start, start + batchSize)
-    }, [filteredTags, batchSize, safeBatchIndex])
+        return filteredAndSortedTags.slice(start, start + batchSize)
+    }, [filteredAndSortedTags, batchSize, safeBatchIndex])
 
-    const startNum = filteredTags.length === 0 ? 0 : (batchSize === 0 ? 1 : safeBatchIndex * batchSize + 1)
-    const endNum = batchSize === 0 ? filteredTags.length : Math.min(filteredTags.length, (safeBatchIndex + 1) * batchSize)
+    const startNum = filteredAndSortedTags.length === 0 ? 0 : batchSize === 0 ? 1 : safeBatchIndex * batchSize + 1
+    const endNum =
+        batchSize === 0
+            ? filteredAndSortedTags.length
+            : Math.min(filteredAndSortedTags.length, (safeBatchIndex + 1) * batchSize)
+
+    const batchDateSpan = useMemo(() => {
+        if (visibleTags.length === 0) return null
+        if (sortBy !== "REG_DATE_ASC" && sortBy !== "REG_DATE_DESC" && sortBy !== "PAY_DATE_ASC" && sortBy !== "PAY_DATE_DESC") {
+            return null
+        }
+        const isPay = sortBy === "PAY_DATE_ASC" || sortBy === "PAY_DATE_DESC"
+        const getMs = (t: BulkTagItem) =>
+            isPay
+                ? resolveTimestampMs(t.paymentDateMs, t.paymentDate)
+                : resolveTimestampMs(t.registeredAtMs, t.registeredAt)
+        const firstMs = getMs(visibleTags[0])
+        const lastMs = getMs(visibleTags[visibleTags.length - 1])
+        const firstStr = formatExactTimestamp(firstMs)
+        const lastStr = formatExactTimestamp(lastMs)
+        if (!firstStr && !lastStr) return null
+        return {
+            label: isPay ? "Payment span" : "Registration span",
+            range: firstStr && lastStr && firstStr !== lastStr ? `${firstStr} → ${lastStr}` : firstStr || lastStr,
+        }
+    }, [visibleTags, sortBy])
 
     return (
         <div className="min-h-screen bg-gray-100 print:bg-white">
@@ -183,7 +257,7 @@ export function BulkTagsPrinter({
                         </div>
                     </div>
 
-                    {/* Filters Row */}
+                    {/* Filters Row 1: Search, Zone, Status, Layout */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 items-center">
                         <div className="relative lg:col-span-2">
                             <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -260,14 +334,92 @@ export function BulkTagsPrinter({
                         </div>
                     </div>
 
+                    {/* Filters Row 2: Accurate Sort Order & Registration Date Range */}
+                    <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-gray-100 text-xs">
+                        <div className="flex items-center gap-1.5">
+                            <ArrowUpDown className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                            <span className="font-semibold text-gray-700">Sort by:</span>
+                            <select
+                                value={sortBy}
+                                onChange={(e) => {
+                                    setSortBy(e.target.value as DelegateTagSortMode)
+                                    setBatchIndex(0)
+                                }}
+                                className="h-8 border rounded-md px-2.5 text-xs bg-white font-medium text-gray-900"
+                                aria-label="Sort Delegate Tags"
+                            >
+                                <option value="REG_DATE_ASC">Registration Date: Oldest → Newest</option>
+                                <option value="REG_DATE_DESC">Registration Date: Newest → Oldest</option>
+                                <option value="PAY_DATE_ASC">Payment Date: Oldest → Newest</option>
+                                <option value="PAY_DATE_DESC">Payment Date: Newest → Oldest</option>
+                                <option value="NAME_ASC">Delegate Name (A → Z)</option>
+                                <option value="ZONE_NAME_ASC">Camp Zone, then Name (A → Z)</option>
+                            </select>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 sm:ml-auto">
+                            <Calendar className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                            <span className="font-semibold text-gray-700">Registered:</span>
+                            <input
+                                type="date"
+                                value={regDateFrom}
+                                onChange={(e) => {
+                                    setRegDateFrom(e.target.value)
+                                    setBatchIndex(0)
+                                }}
+                                className="h-8 border rounded-md px-2 text-xs bg-white text-gray-900"
+                                aria-label="Registration Date From"
+                                title="Registered on or after this date"
+                            />
+                            <span className="text-gray-400">to</span>
+                            <input
+                                type="date"
+                                value={regDateTo}
+                                onChange={(e) => {
+                                    setRegDateTo(e.target.value)
+                                    setBatchIndex(0)
+                                }}
+                                className="h-8 border rounded-md px-2 text-xs bg-white text-gray-900"
+                                aria-label="Registration Date To"
+                                title="Registered on or before this date"
+                            />
+                            {(regDateFrom || regDateTo) && (
+                                <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    className="h-8 px-2 text-xs text-gray-600 hover:text-gray-900"
+                                    onClick={() => {
+                                        setRegDateFrom("")
+                                        setRegDateTo("")
+                                        setBatchIndex(0)
+                                    }}
+                                >
+                                    <X className="w-3.5 h-3.5 mr-1" />
+                                    Clear
+                                </Button>
+                            )}
+                        </div>
+                    </div>
+
                     {/* Batch Controls & Summary */}
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-gray-600 pt-1 border-t border-gray-100">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                             <Filter className="w-3.5 h-3.5 text-emerald-700" />
                             <span>
                                 Showing <strong>{startNum}–{endNum}</strong> of{" "}
-                                <strong>{filteredTags.length}</strong> matching delegate(s)
+                                <strong>{filteredAndSortedTags.length}</strong> matching delegate(s)
                             </span>
+                            <span className="text-gray-300">|</span>
+                            <span className="text-emerald-800 font-medium">{SORT_LABELS[sortBy]}</span>
+                            {batchDateSpan?.range && (
+                                <>
+                                    <span className="text-gray-300">|</span>
+                                    <span className="text-gray-500">
+                                        {batchDateSpan.label}: <strong className="text-gray-700">{batchDateSpan.range}</strong>
+                                    </span>
+                                </>
+                            )}
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2">
@@ -284,7 +436,7 @@ export function BulkTagsPrinter({
                                     <option value={40}>40 tags (10 pages)</option>
                                     <option value={100}>100 tags (25 pages)</option>
                                     <option value={200}>200 tags (50 pages)</option>
-                                    <option value={0}>All ({filteredTags.length})</option>
+                                    <option value={0}>All ({filteredAndSortedTags.length})</option>
                                 </select>
                             </label>
 
@@ -326,7 +478,9 @@ export function BulkTagsPrinter({
                     <div className="bg-white rounded-2xl border-2 border-dashed p-12 text-center text-gray-500 no-print">
                         <IdCard className="w-10 h-10 mx-auto text-gray-300 mb-3" />
                         <p className="font-semibold text-gray-700">No delegate tags match your current filters.</p>
-                        <p className="text-xs mt-1">Try switching the camp zone, status filter, or search term.</p>
+                        <p className="text-xs mt-1">
+                            Try switching the camp zone, status filter, registration date range, or search term.
+                        </p>
                     </div>
                 ) : (
                     <div

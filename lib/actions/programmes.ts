@@ -1973,6 +1973,7 @@ export async function getBulkDelegateTagsData(programmeId: string, selectedIds?:
                 code: programmeCampZones.code,
                 name: programmeCampZones.name,
                 venueName: programmeCampZones.venueName,
+                sortOrder: programmeCampZones.sortOrder,
             },
         })
             .from(programmeRegistrations)
@@ -1983,7 +1984,7 @@ export async function getBulkDelegateTagsData(programmeId: string, selectedIds?:
             .leftJoin(parentStateOrg, eq(parentLgaOrg.parentId, parentStateOrg.id))
             .leftJoin(programmeCampZones, eq(programmeRegistrations.campZoneId, programmeCampZones.id))
             .where(whereClause)
-            .orderBy(asc(programmeCampZones.sortOrder), asc(programmeRegistrations.name))
+            .orderBy(asc(programmeRegistrations.registeredAt), asc(programmeRegistrations.name), asc(programmeRegistrations.id))
 
         // Batch-fetch payment dates from payments table by paymentReference
         const refs = Array.from(
@@ -2098,9 +2099,12 @@ export async function getBulkDelegateTagsData(programmeId: string, selectedIds?:
                     campZoneCode: r.campZone?.code || "",
                     campZoneName: r.campZone?.name || "",
                     campZoneVenue: r.campZone?.venueName || "",
+                    campZoneSortOrder: r.campZone?.sortOrder ?? null,
                     securityHash,
-                    paymentDate: paymentDate ? paymentDate.toISOString() : null,
-                    registeredAt: reg.registeredAt ? reg.registeredAt.toISOString() : null,
+                    paymentDate: paymentDate ? new Date(paymentDate).toISOString() : null,
+                    paymentDateMs: paymentDate ? new Date(paymentDate).getTime() : null,
+                    registeredAt: reg.registeredAt ? new Date(reg.registeredAt).toISOString() : null,
+                    registeredAtMs: reg.registeredAt ? new Date(reg.registeredAt).getTime() : null,
                 }
             })
         )
