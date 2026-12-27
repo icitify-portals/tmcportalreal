@@ -434,6 +434,74 @@ export async function addAssessmentQuestion(data: {
     }
 }
 
+export async function updateAssessmentQuestion(data: {
+    questionId: string
+    programmeId: string
+    questionType: "MCQ" | "TRUE_FALSE" | "SHORT_THEORY"
+    prompt: string
+    options?: string[]
+    correctOptionIndex?: number | null
+    modelAnswer?: string
+    rubricKeywords?: string[]
+    maxMarks?: number
+}) {
+    const session = await getServerSession()
+    if (!session?.user?.id) return { success: false, error: "Unauthorized" }
+
+    try {
+        if (!data.prompt.trim()) return { success: false, error: "Question prompt is required." }
+
+        const [existing] = await db
+            .select({ id: programmeAssessmentQuestions.id, assessmentId: programmeAssessmentQuestions.assessmentId })
+            .from(programmeAssessmentQuestions)
+            .where(eq(programmeAssessmentQuestions.id, data.questionId))
+            .limit(1)
+
+        if (!existing) return { success: false, error: "Question not found." }
+
+        const options =
+            data.questionType === "TRUE_FALSE"
+                ? ["True", "False"]
+                : data.questionType === "MCQ"
+                ? (data.options || []).map((o) => o.trim()).filter(Boolean)
+                : null
+
+        if (data.questionType === "MCQ" && (!options || options.length < 2)) {
+            return { success: false, error: "Multiple choice questions require at least 2 options." }
+        }
+
+        let safeCorrectIdx: number | null = null
+        if (data.questionType === "MCQ" && options) {
+            const rawIdx = data.correctOptionIndex ?? 0
+            safeCorrectIdx = Math.max(0, Math.min(rawIdx, options.length - 1))
+        } else if (data.questionType === "TRUE_FALSE") {
+            safeCorrectIdx = data.correctOptionIndex === 1 ? 1 : 0
+        }
+
+        await db
+            .update(programmeAssessmentQuestions)
+            .set({
+                questionType: data.questionType,
+                prompt: data.prompt.trim(),
+                optionsJson: options,
+                correctOptionIndex: safeCorrectIdx,
+                modelAnswer: data.questionType === "SHORT_THEORY" ? data.modelAnswer?.trim() || null : null,
+                rubricKeywords:
+                    data.questionType === "SHORT_THEORY"
+                        ? (data.rubricKeywords || []).map((k) => k.trim()).filter(Boolean)
+                        : [],
+                maxMarks: Number(data.maxMarks || (data.questionType === "SHORT_THEORY" ? 5 : 1)).toFixed(2),
+            })
+            .where(eq(programmeAssessmentQuestions.id, data.questionId))
+
+        await invalidateCachedAssessmentBundle(existing.assessmentId)
+        revalidateAssessmentPaths(data.programmeId)
+        return { success: true }
+    } catch (error: any) {
+        return { success: false, error: error.message || "Failed to update question" }
+    }
+}
+
 export async function deleteAssessmentQuestion(questionId: string, programmeId: string) {
     const session = await getServerSession()
     if (!session?.user?.id) return { success: false, error: "Unauthorized" }

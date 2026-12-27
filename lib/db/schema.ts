@@ -1817,6 +1817,77 @@ export const programmeDepartmentActivityLogs = mysqlTable("programme_department_
     updatedAt: timestamp("updatedAt", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`).$defaultFn(() => new Date()).$onUpdateFn(() => new Date()),
 });
 
+// Structured End-of-Edition Departmental Activity & Handover Reports (per Zone × Department)
+export const programmeDepartmentReports = mysqlTable("programme_department_reports", {
+    id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
+    programmeId: varchar("programmeId", { length: 255 }).notNull().references(() => programmes.id, { onDelete: "cascade" }),
+    campZoneId: varchar("campZoneId", { length: 255 }).references(() => programmeCampZones.id, { onDelete: "set null" }),
+    departmentId: varchar("departmentId", { length: 255 }).notNull().references(() => programmeDepartments.id, { onDelete: "cascade" }),
+    status: varchar("status", { length: 40 }).notNull().default("DRAFT"), // 'DRAFT' | 'SUBMITTED' | 'NEEDS_REVISION' | 'APPROVED'
+    executiveSummary: text("executiveSummary").notNull(),
+    activitiesExecutedJson: json("activitiesExecutedJson").$type<Array<{
+        title: string
+        dateOrDay?: string
+        outcome: string
+        reachCount?: number
+    }>>(),
+    achievements: text("achievements"),
+    challengesJson: json("challengesJson").$type<Array<{
+        category: string
+        issue: string
+        rootCause?: string
+        severity: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL"
+        mitigationTaken?: string
+    }>>(),
+    nextEditionRecommendationsJson: json("nextEditionRecommendationsJson").$type<Array<{
+        action: string
+        priority: "MUST_DO" | "SHOULD_DO" | "NICE_TO_HAVE"
+        timeline: "PRE_CAMP" | "DURING_CAMP" | "POST_CAMP"
+        ownerRole?: string
+    }>>(),
+    resourceMetricsJson: json("resourceMetricsJson").$type<{
+        volunteersCount?: number
+        budgetAllocated?: number
+        amountSpent?: number
+        beneficiariesReached?: number
+    }>(),
+    attachmentsJson: json("attachmentsJson").$type<Array<{ label: string; url: string }>>(),
+    submittedByUserId: varchar("submittedByUserId", { length: 255 }).references(() => users.id, { onDelete: "set null" }),
+    submittedByName: varchar("submittedByName", { length: 255 }),
+    submittedByPhone: varchar("submittedByPhone", { length: 50 }),
+    submittedAt: timestamp("submittedAt", { mode: "date", fsp: 3 }),
+    reviewedByUserId: varchar("reviewedByUserId", { length: 255 }).references(() => users.id, { onDelete: "set null" }),
+    reviewedByName: varchar("reviewedByName", { length: 255 }),
+    reviewedAt: timestamp("reviewedAt", { mode: "date", fsp: 3 }),
+    reviewFeedback: text("reviewFeedback"),
+    createdAt: timestamp("createdAt", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`),
+    updatedAt: timestamp("updatedAt", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`).$defaultFn(() => new Date()).$onUpdateFn(() => new Date()),
+}, (t) => ({
+    progIdx: index("idx_dept_rep_prog").on(t.programmeId),
+    zoneIdx: index("idx_dept_rep_zone").on(t.campZoneId),
+    deptIdx: index("idx_dept_rep_dept").on(t.departmentId),
+}));
+
+// Zonal Master Collation & Next-Edition Improvement Dossier (per Zone)
+export const programmeZoneReportCollations = mysqlTable("programme_zone_report_collations", {
+    id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),
+    programmeId: varchar("programmeId", { length: 255 }).notNull().references(() => programmes.id, { onDelete: "cascade" }),
+    campZoneId: varchar("campZoneId", { length: 255 }).references(() => programmeCampZones.id, { onDelete: "set null" }),
+    status: varchar("status", { length: 40 }).notNull().default("IN_PROGRESS"), // 'IN_PROGRESS' | 'COLLATED' | 'PUBLISHED'
+    zonalOverview: text("zonalOverview"),
+    keyHighlights: text("keyHighlights"),
+    crossDepartmentalBottlenecks: text("crossDepartmentalBottlenecks"),
+    nextEditionRoadmap: text("nextEditionRoadmap"),
+    collatedByUserId: varchar("collatedByUserId", { length: 255 }).references(() => users.id, { onDelete: "set null" }),
+    collatedByName: varchar("collatedByName", { length: 255 }),
+    collatedAt: timestamp("collatedAt", { mode: "date", fsp: 3 }),
+    createdAt: timestamp("createdAt", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`),
+    updatedAt: timestamp("updatedAt", { mode: "date", fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`).$defaultFn(() => new Date()).$onUpdateFn(() => new Date()),
+}, (t) => ({
+    progIdx: index("idx_zone_col_prog").on(t.programmeId),
+    zoneIdx: index("idx_zone_col_zone").on(t.campZoneId),
+}));
+
 // Broadcast Notices & Information Dissemination Window (Item 7)
 export const programmeAnnouncements = mysqlTable("programme_announcements", {
     id: varchar("id", { length: 255 }).primaryKey().$defaultFn(() => uuidv4()),

@@ -681,7 +681,58 @@ async function run() {
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `)
 
-    // 7. Missing Columns on Existing Tables
+    // 7. Departmental Zonal Activity Reports & Zonal Collations
+    await conn.query(`
+        CREATE TABLE IF NOT EXISTS \`programme_department_reports\` (
+            \`id\` varchar(255) NOT NULL PRIMARY KEY,
+            \`programmeId\` varchar(255) NOT NULL,
+            \`campZoneId\` varchar(255) NULL,
+            \`departmentId\` varchar(255) NOT NULL,
+            \`status\` varchar(40) NOT NULL DEFAULT 'DRAFT',
+            \`executiveSummary\` text NOT NULL,
+            \`activitiesExecutedJson\` json NULL,
+            \`achievements\` text NULL,
+            \`challengesJson\` json NULL,
+            \`nextEditionRecommendationsJson\` json NULL,
+            \`resourceMetricsJson\` json NULL,
+            \`attachmentsJson\` json NULL,
+            \`submittedByUserId\` varchar(255) NULL,
+            \`submittedByName\` varchar(255) NULL,
+            \`submittedByPhone\` varchar(50) NULL,
+            \`submittedAt\` timestamp(3) NULL,
+            \`reviewedByUserId\` varchar(255) NULL,
+            \`reviewedByName\` varchar(255) NULL,
+            \`reviewedAt\` timestamp(3) NULL,
+            \`reviewFeedback\` text NULL,
+            \`createdAt\` timestamp(3) DEFAULT CURRENT_TIMESTAMP(3),
+            \`updatedAt\` timestamp(3) DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+            INDEX \`idx_dept_rep_prog\` (\`programmeId\`),
+            INDEX \`idx_dept_rep_zone\` (\`campZoneId\`),
+            INDEX \`idx_dept_rep_dept\` (\`departmentId\`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `)
+
+    await conn.query(`
+        CREATE TABLE IF NOT EXISTS \`programme_zone_report_collations\` (
+            \`id\` varchar(255) NOT NULL PRIMARY KEY,
+            \`programmeId\` varchar(255) NOT NULL,
+            \`campZoneId\` varchar(255) NULL,
+            \`status\` varchar(40) NOT NULL DEFAULT 'IN_PROGRESS',
+            \`zonalOverview\` text NULL,
+            \`keyHighlights\` text NULL,
+            \`crossDepartmentalBottlenecks\` text NULL,
+            \`nextEditionRoadmap\` text NULL,
+            \`collatedByUserId\` varchar(255) NULL,
+            \`collatedByName\` varchar(255) NULL,
+            \`collatedAt\` timestamp(3) NULL,
+            \`createdAt\` timestamp(3) DEFAULT CURRENT_TIMESTAMP(3),
+            \`updatedAt\` timestamp(3) DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+            INDEX \`idx_zone_col_prog\` (\`programmeId\`),
+            INDEX \`idx_zone_col_zone\` (\`campZoneId\`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `)
+
+    // 8. Missing Columns on Existing Tables
     console.log("Checking missing columns on existing tables...")
     await addColumnIfMissing(conn, "programmes", "nextActionTicker", "varchar(500) NULL")
     await addColumnIfMissing(conn, "programmes", "assessmentConfig", "json NULL")

@@ -12,6 +12,9 @@ import {
     Trophy,
     Settings,
     Plus,
+    Pencil,
+    Save,
+    X,
     Trash2,
     Sparkles,
     CheckCircle2,
@@ -37,6 +40,7 @@ import {
     togglePublishAssessment,
     deleteAssessment,
     addAssessmentQuestion,
+    updateAssessmentQuestion,
     deleteAssessmentQuestion,
     runOpenSourceAiPreScore,
     gradeTheoryAttempt,
@@ -95,8 +99,9 @@ export function AssessmentStudio({ programmeId, initialData }: AssessmentStudioP
     const [aPassMark, setAPassMark] = useState(String(initialData.config.passMarkPercent || 55))
     const [aWeight, setAWeight] = useState("100")
 
-    // Active assessment for adding questions
+    // Active assessment for adding / editing questions
     const [selectedAssessId, setSelectedAssessId] = useState<string>(assessments[0]?.id || "")
+    const [editingQuestionId, setEditingQuestionId] = useState<string | null>(null)
     const [qType, setQType] = useState<"MCQ" | "TRUE_FALSE" | "SHORT_THEORY">("MCQ")
     const [qPrompt, setQPrompt] = useState("")
     const [qOptA, setQOptA] = useState("")
@@ -178,16 +183,45 @@ export function AssessmentStudio({ programmeId, initialData }: AssessmentStudioP
         }
     }
 
-    async function handleAddQuestion(e: React.FormEvent) {
+    function resetQuestionForm() {
+        setEditingQuestionId(null)
+        setQType("MCQ")
+        setQPrompt("")
+        setQOptA("")
+        setQOptB("")
+        setQOptC("")
+        setQOptD("")
+        setQCorrectIdx("0")
+        setQModelAns("")
+        setQKeywords("")
+        setQMarks("1")
+    }
+
+    function startEditQuestion(q: any) {
+        const type = (q.questionType || "MCQ") as "MCQ" | "TRUE_FALSE" | "SHORT_THEORY"
+        const opts: string[] = Array.isArray(q.optionsJson) ? q.optionsJson : []
+        const kws: string[] = Array.isArray(q.rubricKeywords) ? q.rubricKeywords : []
+        setEditingQuestionId(q.id)
+        setQType(type)
+        setQPrompt(q.prompt || "")
+        setQOptA(opts[0] || "")
+        setQOptB(opts[1] || "")
+        setQOptC(opts[2] || "")
+        setQOptD(opts[3] || "")
+        setQCorrectIdx(String(q.correctOptionIndex ?? 0))
+        setQModelAns(q.modelAnswer || "")
+        setQKeywords(kws.join(", "))
+        setQMarks(String(parseFloat(q.maxMarks || (type === "SHORT_THEORY" ? "5" : "1"))))
+    }
+
+    async function handleSaveQuestion(e: React.FormEvent) {
         e.preventDefault()
         if (!selectedAssessId) {
             toast.error("Select an assessment first")
             return
         }
-        setBusy("add-q")
-        const res = await addAssessmentQuestion({
+        const payload = {
             programmeId,
-            assessmentId: selectedAssessId,
             questionType: qType,
             prompt: qPrompt,
             options: qType === "MCQ" ? [qOptA, qOptB, qOptC, qOptD].filter(Boolean) : undefined,
@@ -201,17 +235,34 @@ export function AssessmentStudio({ programmeId, initialData }: AssessmentStudioP
                           .filter(Boolean)
                     : undefined,
             maxMarks: parseFloat(qMarks || "1"),
+        }
+
+        if (editingQuestionId) {
+            setBusy("save-q")
+            const res = await updateAssessmentQuestion({
+                questionId: editingQuestionId,
+                ...payload,
+            })
+            setBusy(null)
+            if (res.success) {
+                toast.success("Question updated!")
+                resetQuestionForm()
+                reload()
+            } else {
+                toast.error(res.error || "Failed to update question")
+            }
+            return
+        }
+
+        setBusy("add-q")
+        const res = await addAssessmentQuestion({
+            assessmentId: selectedAssessId,
+            ...payload,
         })
         setBusy(null)
         if (res.success) {
             toast.success("Question added!")
-            setQPrompt("")
-            setQOptA("")
-            setQOptB("")
-            setQOptC("")
-            setQOptD("")
-            setQModelAns("")
-            setQKeywords("")
+            resetQuestionForm()
             reload()
         } else {
             toast.error(res.error || "Failed to add question")
@@ -562,7 +613,10 @@ export function AssessmentStudio({ programmeId, initialData }: AssessmentStudioP
                                 {assessments.map((a) => (
                                     <div
                                         key={a.id}
-                                        onClick={() => setSelectedAssessId(a.id)}
+                                        onClick={() => {
+                                            setSelectedAssessId(a.id)
+                                            resetQuestionForm()
+                                        }}
                                         className={`p-3 rounded-xl border cursor-pointer transition-all ${
                                             selectedAssessId === a.id ? "border-emerald-600 bg-emerald-50/40" : "bg-white hover:bg-gray-50"
                                         }`}
@@ -624,7 +678,29 @@ export function AssessmentStudio({ programmeId, initialData }: AssessmentStudioP
                         <CardContent className="space-y-4">
                             {selectedAssessment && (
                                 <>
-                                    <form onSubmit={handleAddQuestion} className="space-y-2.5 border rounded-xl p-3 bg-gray-50">
+                                    <form
+                                        onSubmit={handleSaveQuestion}
+                                        className={`space-y-2.5 border rounded-xl p-3 ${
+                                            editingQuestionId ? "bg-amber-50/70 border-amber-300" : "bg-gray-50"
+                                        }`}
+                                    >
+                                        {editingQuestionId && (
+                                            <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-amber-200">
+                                                <span className="text-xs font-bold text-amber-900 flex items-center gap-1.5">
+                                                    <Pencil className="w-3.5 h-3.5 text-amber-700" />
+                                                    Editing Existing Question
+                                                </span>
+                                                <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    variant="ghost"
+                                                    className="h-6 px-2 text-xs text-amber-900 hover:bg-amber-100"
+                                                    onClick={resetQuestionForm}
+                                                >
+                                                    <X className="w-3 h-3 mr-1" /> Cancel
+                                                </Button>
+                                            </div>
+                                        )}
                                         <div className="grid grid-cols-2 gap-2">
                                             <div>
                                                 <Label className="text-xs">Question Type</Label>
@@ -695,35 +771,105 @@ export function AssessmentStudio({ programmeId, initialData }: AssessmentStudioP
                                             </div>
                                         )}
 
-                                        <Button type="submit" size="sm" disabled={busy === "add-q"} className="w-full bg-blue-700 hover:bg-blue-800 text-white">
-                                            <Plus className="w-3.5 h-3.5 mr-1" /> Add Question
-                                        </Button>
+                                        <div className="flex gap-2">
+                                            <Button
+                                                type="submit"
+                                                size="sm"
+                                                disabled={busy === "add-q" || busy === "save-q"}
+                                                className={`flex-1 text-white ${
+                                                    editingQuestionId
+                                                        ? "bg-amber-600 hover:bg-amber-700"
+                                                        : "bg-blue-700 hover:bg-blue-800"
+                                                }`}
+                                            >
+                                                {editingQuestionId ? (
+                                                    <>
+                                                        <Save className="w-3.5 h-3.5 mr-1" /> Save Question Changes
+                                                    </>
+                                                ) : (
+                                                    <>
+                                                        <Plus className="w-3.5 h-3.5 mr-1" /> Add Question
+                                                    </>
+                                                )}
+                                            </Button>
+                                            {editingQuestionId && (
+                                                <Button type="button" size="sm" variant="outline" onClick={resetQuestionForm}>
+                                                    Cancel
+                                                </Button>
+                                            )}
+                                        </div>
                                     </form>
 
                                     <div className="space-y-2 max-h-[380px] overflow-y-auto">
-                                        {selectedAssessment.questions.map((q: any, idx: number) => (
-                                            <div key={q.id} className="p-2.5 rounded-lg border bg-white text-xs flex justify-between gap-2">
-                                                <div>
-                                                    <div className="flex items-center gap-1.5 mb-0.5">
-                                                        <Badge variant="outline" className="text-[10px]">Q{idx + 1}</Badge>
-                                                        <Badge variant="secondary" className="text-[10px]">{q.questionType}</Badge>
-                                                        <span className="font-semibold text-emerald-700">{q.maxMarks} mk</span>
-                                                    </div>
-                                                    <p className="font-medium text-gray-900">{q.prompt}</p>
-                                                </div>
-                                                <Button
-                                                    size="icon"
-                                                    variant="ghost"
-                                                    className="h-7 w-7 text-red-500 shrink-0"
-                                                    onClick={async () => {
-                                                        await deleteAssessmentQuestion(q.id, programmeId)
-                                                        reload()
-                                                    }}
+                                        {selectedAssessment.questions.map((q: any, idx: number) => {
+                                            const opts: string[] = Array.isArray(q.optionsJson) ? q.optionsJson : []
+                                            const isEditing = editingQuestionId === q.id
+                                            return (
+                                                <div
+                                                    key={q.id}
+                                                    className={`p-2.5 rounded-lg border text-xs flex justify-between gap-2 ${
+                                                        isEditing
+                                                            ? "bg-amber-50 border-amber-400 ring-1 ring-amber-300"
+                                                            : "bg-white"
+                                                    }`}
                                                 >
-                                                    <Trash2 className="w-3.5 h-3.5" />
-                                                </Button>
-                                            </div>
-                                        ))}
+                                                    <div className="min-w-0 flex-1">
+                                                        <div className="flex items-center gap-1.5 mb-0.5 flex-wrap">
+                                                            <Badge variant="outline" className="text-[10px]">Q{idx + 1}</Badge>
+                                                            <Badge variant="secondary" className="text-[10px]">{q.questionType}</Badge>
+                                                            <span className="font-semibold text-emerald-700">{q.maxMarks} mk</span>
+                                                            {isEditing && (
+                                                                <Badge className="bg-amber-600 text-white text-[10px]">Editing</Badge>
+                                                            )}
+                                                        </div>
+                                                        <p className="font-medium text-gray-900">{q.prompt}</p>
+                                                        {opts.length > 0 && (
+                                                            <div className="mt-1 flex flex-wrap gap-1">
+                                                                {opts.map((opt, oi) => (
+                                                                    <span
+                                                                        key={oi}
+                                                                        className={`px-1.5 py-0.5 rounded text-[10px] border ${
+                                                                            q.correctOptionIndex === oi
+                                                                                ? "bg-emerald-50 border-emerald-300 text-emerald-800 font-bold"
+                                                                                : "bg-gray-50 border-gray-200 text-gray-600"
+                                                                        }`}
+                                                                    >
+                                                                        {q.questionType === "MCQ" ? `${String.fromCharCode(65 + oi)}. ` : ""}
+                                                                        {opt}
+                                                                    </span>
+                                                                ))}
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                    <div className="flex items-start gap-0.5 shrink-0">
+                                                        <Button
+                                                            type="button"
+                                                            size="icon"
+                                                            variant="ghost"
+                                                            className="h-7 w-7 text-blue-600 hover:bg-blue-50"
+                                                            title="Edit Question"
+                                                            onClick={() => startEditQuestion(q)}
+                                                        >
+                                                            <Pencil className="w-3.5 h-3.5" />
+                                                        </Button>
+                                                        <Button
+                                                            type="button"
+                                                            size="icon"
+                                                            variant="ghost"
+                                                            className="h-7 w-7 text-red-500 hover:bg-red-50"
+                                                            title="Delete Question"
+                                                            onClick={async () => {
+                                                                if (editingQuestionId === q.id) resetQuestionForm()
+                                                                await deleteAssessmentQuestion(q.id, programmeId)
+                                                                reload()
+                                                            }}
+                                                        >
+                                                            <Trash2 className="w-3.5 h-3.5" />
+                                                        </Button>
+                                                    </div>
+                                                </div>
+                                            )
+                                        })}
                                     </div>
                                 </>
                             )}

@@ -44,6 +44,7 @@ import {
     deleteProgrammeDepartment,
 } from "@/lib/actions/programme-camp-ops"
 import { CampZoneSwitcher } from "@/components/programmes/camp-zone-switcher"
+import { DepartmentReportsDashboard } from "@/components/admin/programmes/department-reports-dashboard"
 import {
     DEFAULT_DEPARTMENT_KPIS,
     DEPARTMENT_KPI_PRESETS,
@@ -55,7 +56,7 @@ export default function AdminDepartmentKPIAndNotesPage() {
     const params = useParams()
     const id = params.id as string
 
-    const [activeTab, setActiveTab] = useState<"KPI" | "NOTES">("KPI")
+    const [activeTab, setActiveTab] = useState<"KPI" | "NOTES" | "REPORTS" | "ANALYTICS">("KPI")
     const [overview, setOverview] = useState<any[]>([])
     const [activityLogs, setActivityLogs] = useState<any[]>([])
     const [loading, setLoading] = useState(true)
@@ -377,7 +378,7 @@ export default function AdminDepartmentKPIAndNotesPage() {
                 </div>
 
                 {/* Tabs */}
-                <div className="flex items-center gap-2 border-b">
+                <div className="flex flex-wrap items-center gap-2 border-b">
                     <button
                         onClick={() => setActiveTab("KPI")}
                         className={`pb-3 px-4 text-xs sm:text-sm font-bold flex items-center gap-2 border-b-2 transition-all ${
@@ -398,18 +399,49 @@ export default function AdminDepartmentKPIAndNotesPage() {
                     >
                         <FileText className="w-4 h-4" /> Documentation & Activity Notes ({activityLogs.length})
                     </button>
+                    <button
+                        onClick={() => setActiveTab("REPORTS")}
+                        className={`pb-3 px-4 text-xs sm:text-sm font-bold flex items-center gap-2 border-b-2 transition-all ${
+                            activeTab === "REPORTS" 
+                                ? "border-emerald-600 text-emerald-800" 
+                                : "border-transparent text-gray-500 hover:text-gray-900"
+                        }`}
+                    >
+                        <Building2 className="w-4 h-4" /> Edition Reports &amp; Zonal Collation
+                    </button>
+                    <button
+                        onClick={() => setActiveTab("ANALYTICS")}
+                        className={`pb-3 px-4 text-xs sm:text-sm font-bold flex items-center gap-2 border-b-2 transition-all ${
+                            activeTab === "ANALYTICS" 
+                                ? "border-indigo-600 text-indigo-800" 
+                                : "border-transparent text-gray-500 hover:text-gray-900"
+                        }`}
+                    >
+                        <TrendingUp className="w-4 h-4" /> Analytics &amp; Next-Edition Guide
+                    </button>
                 </div>
 
-                {/* Search Bar */}
-                <div className="relative w-full sm:w-80">
-                    <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <Input 
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                        placeholder="Search departments or notes..."
-                        className="pl-9 h-9 text-xs rounded-xl"
+                {/* Search Bar (for KPI & Notes tabs) */}
+                {(activeTab === "KPI" || activeTab === "NOTES") && (
+                    <div className="relative w-full sm:w-80">
+                        <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <Input 
+                            value={searchQuery}
+                            onChange={(e) => setSearchQuery(e.target.value)}
+                            placeholder="Search departments or notes..."
+                            className="pl-9 h-9 text-xs rounded-xl"
+                        />
+                    </div>
+                )}
+
+                {/* TAB 3 & 4: ZONAL EDITION REPORTS, COLLATION & ADMIN ANALYTICS */}
+                {(activeTab === "REPORTS" || activeTab === "ANALYTICS") && (
+                    <DepartmentReportsDashboard
+                        programmeId={id}
+                        activeZoneId={activeZoneId}
+                        mode={activeTab}
                     />
-                </div>
+                )}
 
                 {/* TAB 1: KPI OVERVIEW */}
                 {activeTab === "KPI" && (
