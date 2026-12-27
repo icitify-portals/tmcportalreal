@@ -24,7 +24,9 @@ import {
     ExternalLink,
     Loader2,
     Award,
+    Users,
 } from "lucide-react"
+import { DelegateClassRoster } from "@/components/admin/programmes/delegate-class-roster"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -396,6 +398,10 @@ export function AssessmentStudio({ programmeId, initialData }: AssessmentStudioP
                         <BookOpen className="w-4 h-4 mr-1.5 text-emerald-700" />
                         Classes &amp; Policy ({classes.length})
                     </TabsTrigger>
+                    <TabsTrigger value="delegates" className="text-xs sm:text-sm font-semibold">
+                        <Users className="w-4 h-4 mr-1.5 text-indigo-700" />
+                        Delegate Class Assignment
+                    </TabsTrigger>
                     <TabsTrigger value="assessments" className="text-xs sm:text-sm font-semibold">
                         <GraduationCap className="w-4 h-4 mr-1.5 text-blue-600" />
                         Exams &amp; Questions ({assessments.length})
@@ -535,6 +541,10 @@ export function AssessmentStudio({ programmeId, initialData }: AssessmentStudioP
                 </TabsContent>
 
                 {/* TAB 2: ASSESSMENTS & QUESTION BUILDER */}
+                <TabsContent value="delegates">
+                    <DelegateClassRoster programmeId={programmeId} />
+                </TabsContent>
+
                 <TabsContent value="assessments" className="grid lg:grid-cols-2 gap-6 items-start">
                     <div className="space-y-4">
                         <Card>

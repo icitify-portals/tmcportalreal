@@ -4,6 +4,7 @@ import axios from "axios"
 import { v4 as uuidv4 } from "uuid"
 import { revalidatePath } from "next/cache"
 import { eq, and, or, desc, asc, inArray, sql } from "drizzle-orm"
+import { alias } from "drizzle-orm/mysql-core"
 import { db } from "@/lib/db"
 import {
     programmes,
@@ -16,8 +17,10 @@ import {
     programmeAssessmentAttempts,
     programmeAssessmentAnswers,
     users,
+    members,
 } from "@/lib/db/schema"
 import { getServerSession } from "@/lib/session"
+import { resolveClassCodeFromProfession } from "@/lib/class-assignment"
 import {
     getCachedAssessmentBundle,
     setCachedAssessmentBundle,
@@ -233,6 +236,343 @@ export async function assignDelegateToClass(registrationId: string, campClassId:
         return { success: true }
     } catch (error: any) {
         return { success: false, error: error.message || "Failed to assign class" }
+    }
+}
+
+export async function bulkAssignDelegatesToClass(
+    programmeId: string,
+    registrationIds: string[],
+    campClassId: string | null
+) {
+    const session = await getServerSession()
+    if (!session?.user?.id) return { success: false, error: "Unauthorized" }
+    if (!registrationIds || registrationIds.length === 0) {
+        return { success: false, error: "Select at least one delegate." }
+    }
+
+    try {
+        if (campClassId) {
+            const [cls] = await db
+                .select({ id: programmeClasses.id })
+                .from(programmeClasses)
+                .where(and(eq(programmeClasses.id, campClassId), eq(programmeClasses.programmeId, programmeId)))
+                .limit(1)
+            if (!cls) return { success: false, error: "Target camp class not found." }
+        }
+
+        for (let i = 0; i < registrationIds.length; i += 200) {
+            const chunk = registrationIds.slice(i, i + 200)
+            await db
+                .update(programmeRegistrations)
+                .set({ campClassId: campClassId || null })
+                .where(
+                    and(
+                        eq(programmeRegistrations.programmeId, programmeId),
+                        inArray(programmeRegistrations.id, chunk)
+                    )
+                )
+        }
+
+        revalidateAssessmentPaths(programmeId)
+        return { success: true, updatedCount: registrationIds.length }
+    } catch (error: any) {
+        return { success: false, error: error.message || "Bulk assignment failed" }
+    }
+}
+
+export async function getDelegateClassRoster(
+    programmeId: string,
+    options?: {
+        campZoneId?: string | null // null/undefined = all, "UNASSIGNED" = no zone
+        campClassId?: string | null // null/undefined = all, "UNASSIGNED" = no class
+        search?: string
+        page?: number
+        pageSize?: number
+    }
+) {
+    const session = await getServerSession()
+    if (!session?.user?.id) {
+        return { success: false, error: "Unauthorized", delegates: [] as any[], zones: [] as any[], classes: [] as any[], total: 0 }
+    }
+
+    try {
+        const m1 = alias(members, "m_by_member")
+        const m2 = alias(members, "m_by_user")
+
+        const [zones, classes, allRegs] = await Promise.all([
+            db
+                .select({
+                    id: programmeCampZones.id,
+                    code: programmeCampZones.code,
+                    name: programmeCampZones.name,
+                })
+                .from(programmeCampZones)
+                .where(eq(programmeCampZones.programmeId, programmeId))
+                .orderBy(asc(programmeCampZones.sortOrder), asc(programmeCampZones.name)),
+            db
+                .select({
+                    id: programmeClasses.id,
+                    code: programmeClasses.code,
+                    name: programmeClasses.name,
+                })
+                .from(programmeClasses)
+                .where(eq(programmeClasses.programmeId, programmeId))
+                .orderBy(asc(programmeClasses.sortOrder), asc(programmeClasses.name)),
+            db
+                .select({
+                    id: programmeRegistrations.id,
+                    name: programmeRegistrations.name,
+                    email: programmeRegistrations.email,
+                    phone: programmeRegistrations.phone,
+                    state: programmeRegistrations.state,
+                    status: programmeRegistrations.status,
+                    campZoneId: programmeRegistrations.campZoneId,
+                    campClassId: programmeRegistrations.campClassId,
+                    occ1: m1.occupation,
+                    occ2: m2.occupation,
+                    dob1: m1.dateOfBirth,
+                    dob2: m2.dateOfBirth,
+                })
+                .from(programmeRegistrations)
+                .leftJoin(m1, eq(programmeRegistrations.memberId, m1.id))
+                .leftJoin(m2, eq(programmeRegistrations.userId, m2.userId))
+                .where(eq(programmeRegistrations.programmeId, programmeId))
+                .orderBy(asc(programmeRegistrations.name)),
+        ])
+
+        const zoneMap = new Map(zones.map((z) => [z.id, z]))
+        const classMap = new Map(classes.map((c) => [c.id, c]))
+
+        // Deduplicate in case a user has multiple member rows
+        const seen = new Set<string>()
+        const deduped: Array<{
+            id: string
+            name: string
+            email: string
+            phone: string
+            state: string
+            status: string
+            campZoneId: string | null
+            campZoneCode: string
+            campZoneName: string
+            campClassId: string | null
+            campClassCode: string
+            campClassName: string
+            occupation: string
+        }> = []
+
+        const zoneStatsMap = new Map<string, { total: number; assigned: number }>()
+        const classCountsMap = new Map<string, number>()
+        let totalAssigned = 0
+
+        for (const r of allRegs) {
+            if (seen.has(r.id)) continue
+            seen.add(r.id)
+
+            const zKey = r.campZoneId || "UNASSIGNED"
+            const zs = zoneStatsMap.get(zKey) || { total: 0, assigned: 0 }
+            zs.total++
+            if (r.campClassId) {
+                zs.assigned++
+                totalAssigned++
+                classCountsMap.set(r.campClassId, (classCountsMap.get(r.campClassId) || 0) + 1)
+            } else {
+                classCountsMap.set("UNASSIGNED", (classCountsMap.get("UNASSIGNED") || 0) + 1)
+            }
+            zoneStatsMap.set(zKey, zs)
+
+            const zone = r.campZoneId ? zoneMap.get(r.campZoneId) : null
+            const cls = r.campClassId ? classMap.get(r.campClassId) : null
+            const occupation = (r.occ1 || r.occ2 || "").trim()
+
+            deduped.push({
+                id: r.id,
+                name: r.name,
+                email: r.email,
+                phone: r.phone || "",
+                state: r.state || "",
+                status: r.status || "REGISTERED",
+                campZoneId: r.campZoneId || null,
+                campZoneCode: zone?.code || "",
+                campZoneName: zone?.name || "",
+                campClassId: r.campClassId || null,
+                campClassCode: cls?.code || "",
+                campClassName: cls?.name || "",
+                occupation,
+            })
+        }
+
+        const q = (options?.search || "").trim().toLowerCase()
+        const filtered = deduped.filter((d) => {
+            if (options?.campZoneId === "UNASSIGNED") {
+                if (d.campZoneId) return false
+            } else if (options?.campZoneId) {
+                if (d.campZoneId !== options.campZoneId) return false
+            }
+
+            if (options?.campClassId === "UNASSIGNED") {
+                if (d.campClassId) return false
+            } else if (options?.campClassId) {
+                if (d.campClassId !== options.campClassId) return false
+            }
+
+            if (q) {
+                const hay = `${d.name} ${d.email} ${d.phone} ${d.state} ${d.occupation} ${d.campZoneCode} ${d.campClassName}`.toLowerCase()
+                if (!hay.includes(q)) return false
+            }
+            return true
+        })
+
+        const pageSize = Math.min(200, Math.max(10, options?.pageSize || 50))
+        const total = filtered.length
+        const totalPages = Math.max(1, Math.ceil(total / pageSize))
+        const page = Math.min(totalPages, Math.max(1, options?.page || 1))
+        const slice = filtered.slice((page - 1) * pageSize, page * pageSize)
+
+        return {
+            success: true,
+            totalAll: deduped.length,
+            totalAssigned,
+            totalUnassigned: deduped.length - totalAssigned,
+            total,
+            page,
+            pageSize,
+            totalPages,
+            zones: zones.map((z) => ({
+                ...z,
+                total: zoneStatsMap.get(z.id)?.total || 0,
+                assigned: zoneStatsMap.get(z.id)?.assigned || 0,
+            })),
+            unassignedZoneStats: zoneStatsMap.get("UNASSIGNED") || { total: 0, assigned: 0 },
+            classes: classes.map((c) => ({
+                ...c,
+                assignedCount: classCountsMap.get(c.id) || 0,
+            })),
+            unassignedClassCount: classCountsMap.get("UNASSIGNED") || 0,
+            delegates: slice,
+        }
+    } catch (error: any) {
+        console.error("getDelegateClassRoster error:", error)
+        return { success: false, error: error.message || "Failed to load delegate roster", delegates: [] as any[], zones: [] as any[], classes: [] as any[], total: 0 }
+    }
+}
+
+export async function autoAssignDelegatesByProfession(
+    programmeId: string,
+    options?: {
+        campZoneId?: string | null // null/undefined = all zones, "UNASSIGNED" = delegates with no zone
+        overwriteExisting?: boolean
+        includeEldersByAge?: boolean
+    }
+) {
+    const session = await getServerSession()
+    if (!session?.user?.id) return { success: false, error: "Unauthorized" }
+
+    try {
+        const classes = await db
+            .select({ id: programmeClasses.id, code: programmeClasses.code, name: programmeClasses.name })
+            .from(programmeClasses)
+            .where(eq(programmeClasses.programmeId, programmeId))
+
+        if (classes.length === 0) {
+            return { success: false, error: "No camp classes configured for this programme yet." }
+        }
+
+        const classIdByCode = new Map<string, string>()
+        for (const c of classes) classIdByCode.set(c.code.toUpperCase(), c.id)
+        const availableCodes = new Set(classIdByCode.keys())
+
+        const m1 = alias(members, "m_auto_member")
+        const m2 = alias(members, "m_auto_user")
+
+        const rows = await db
+            .select({
+                id: programmeRegistrations.id,
+                campZoneId: programmeRegistrations.campZoneId,
+                campClassId: programmeRegistrations.campClassId,
+                occ1: m1.occupation,
+                occ2: m2.occupation,
+                dob1: m1.dateOfBirth,
+                dob2: m2.dateOfBirth,
+            })
+            .from(programmeRegistrations)
+            .leftJoin(m1, eq(programmeRegistrations.memberId, m1.id))
+            .leftJoin(m2, eq(programmeRegistrations.userId, m2.userId))
+            .where(eq(programmeRegistrations.programmeId, programmeId))
+
+        const seen = new Set<string>()
+        const idsByTargetClass = new Map<string, string[]>()
+        const countsByCode: Record<string, number> = {}
+        let skippedAlreadyAssigned = 0
+        let unmatchedNoProfession = 0
+
+        for (const r of rows) {
+            if (seen.has(r.id)) continue
+            seen.add(r.id)
+
+            if (options?.campZoneId === "UNASSIGNED") {
+                if (r.campZoneId) continue
+            } else if (options?.campZoneId) {
+                if (r.campZoneId !== options.campZoneId) continue
+            }
+
+            if (r.campClassId && !options?.overwriteExisting) {
+                skippedAlreadyAssigned++
+                continue
+            }
+
+            const rule = resolveClassCodeFromProfession({
+                occupation: r.occ1 || r.occ2,
+                dateOfBirth: r.dob1 || r.dob2,
+                includeEldersByAge: options?.includeEldersByAge ?? true,
+                availableCodes,
+            })
+
+            if (!rule) {
+                unmatchedNoProfession++
+                continue
+            }
+
+            const targetClassId = classIdByCode.get(rule.classCode)
+            if (!targetClassId) {
+                unmatchedNoProfession++
+                continue
+            }
+
+            const arr = idsByTargetClass.get(targetClassId) || []
+            arr.push(r.id)
+            idsByTargetClass.set(targetClassId, arr)
+            countsByCode[rule.classCode] = (countsByCode[rule.classCode] || 0) + 1
+        }
+
+        let assignedCount = 0
+        for (const [targetClassId, regIds] of idsByTargetClass.entries()) {
+            for (let i = 0; i < regIds.length; i += 200) {
+                const chunk = regIds.slice(i, i + 200)
+                await db
+                    .update(programmeRegistrations)
+                    .set({ campClassId: targetClassId })
+                    .where(
+                        and(
+                            eq(programmeRegistrations.programmeId, programmeId),
+                            inArray(programmeRegistrations.id, chunk)
+                        )
+                    )
+                assignedCount += chunk.length
+            }
+        }
+
+        revalidateAssessmentPaths(programmeId)
+        return {
+            success: true,
+            assignedCount,
+            skippedAlreadyAssigned,
+            unmatchedNoProfession,
+            countsByCode,
+        }
+    } catch (error: any) {
+        console.error("autoAssignDelegatesByProfession error:", error)
+        return { success: false, error: error.message || "Auto-assignment failed" }
     }
 }
 
